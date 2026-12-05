@@ -1,0 +1,25 @@
+{
+  "noise_rate": 0.275,
+  "noise_window": [
+    0.25,
+    0.3
+  ],
+  "seed": 178,
+  "skipped_collisions": 4155,
+  "train_corrupted": 791,
+  "train_corrupted_fraction": 0.2637,
+  "train_op_counts": {
+    "confusable_swap": 370,
+    "drop": 70,
+    "duplicate": 351
+  },
+  "train_size": 3000,
+  "val_corrupted": 52,
+  "val_corrupted_fraction": 0.26,
+  "val_op_counts": {
+    "confusable_swap": 24,
+    "drop": 5,
+    "duplicate": 23
+  },
+  "val_size": 200
+}

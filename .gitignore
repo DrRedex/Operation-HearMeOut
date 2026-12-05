@@ -1,0 +1,71 @@
+# ============================================================
+# Hackathon — pre-push cleanup (Step 4)
+# ============================================================
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyre/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# --- Virtual environment (shared, do not commit) ---
+.venv/
+venv/
+env/
+
+# --- Model weights / quantized checkpoints / compiled engines ---
+*.gguf
+*.safetensors
+*.bin
+*.onnx
+*.pt
+*.pth
+*.engine
+*.mat
+*.npz
+*.npy
+
+# --- Datasets (generated train/val jsonl can be large) ---
+*.jsonl
+
+# --- Generated data + calibration recordings ---
+model_b/data/*
+!model_b/data/.gitkeep
+model_b/artifacts/*.gguf
+
+# --- Output / scratch directories ---
+outputs/
+
+# --- Build artifacts, logs, editor/OS cruft ---
+build/
+dist/
+*.whl
+*.egg
+*.log
+*.tmp
+*.temp
+*.bak
+*~
+.DS_Store
+*.swp
+*.swo
+
+# ============================================================
+# Lightweight files that MUST stay tracked (do not remove)
+# ============================================================
+!model_a/labels.json
+!model_b/artifacts/gguf_manifest.json
+!model_b/artifacts/*.sha256
+!**/requirements*.txt
+!**/verify_*.py

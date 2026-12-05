@@ -1,0 +1,7 @@
+{
+  "base_model": "unsloth/Qwen3-1.7B",
+  "quantization": "Q4_K_M",
+  "gguf_file": "model_b_qwen3_1.7b_q4_k_m.gguf",
+  "size_bytes": 1107409312,
+  "sha256": "0031d856023db455fe4e6cb7b402de2326b3f9a26ce88af8e641ea3493495357"
+}

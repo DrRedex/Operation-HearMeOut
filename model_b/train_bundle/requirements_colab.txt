@@ -1,0 +1,21 @@
+# Stage B3 (Model B) — Translator SLM training deps for Google Colab (T4/L4).
+#
+# Best practice: run the standard Unsloth notebook cell first (which pins
+# its torch/xformers/transformers stack), THEN:
+#   pip install --no-deps unsloth unsloth_zoo bitsandbytes
+#   pip install -r requirements_colab.txt
+#
+# The --no-deps install keeps the Colab torch/cuda build intact; the
+# lightweight packages below are the SFT/data-universe on top of it.
+unsloth>=2025.11.0
+unsloth_zoo>=2025.11.0
+bitsandbytes>=0.45.0
+transformers>=4.49.0
+trl>=0.15.0
+peft>=0.16.0
+accelerate>=1.6.0
+datasets>=3.5.0
+pydantic>=2.10.0
+sentencepiece>=0.2.0
+protobuf>=5.29.0
+huggingface-hub>=0.34.0
