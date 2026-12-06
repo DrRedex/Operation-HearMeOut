@@ -1,272 +1,138 @@
-# Hackathon — Sign Spotter (Model A) × Context-to-Speech SLM (Model B)
+# 🧏 Operation: HearMeOut — Sign in. Understand. Speak out. All on the edge.
 
-Two-model assistive-communications system targeting the **NVIDIA Jetson Orin
-Nano 8 GB**: a wearable sign-language spotter (Model A) driving a
-context-aware speech synthesizer (Model B), fused in a real-time 30 Hz loop.
+A wearable **sign → speech** assistant that runs **100 % on-device** — no cloud, no API keys, no internet needed. Built for a physical hackathon's **Edge AI track**, it fuses **camera vision + physical wrist sensors + a tiny on-device language model** into one real-time loop: *you sign → it understands → it speaks for you (and listens back).*
 
-- **Model A — The Sign Spotter**: 2-layer BiGRU (`< 500K` params) that maps a
-  fused `(104,)` per-frame feature vector — hand-pose `[0:84]` + wrist
-  IMU/sEMG `[84:104]` — to gloss classes from a single shared vocabulary
-  (`model_a/labels.json`: `IDLE` at index 0 + 40 signs + `A`–`Z`).
-- **Model B — Context-to-Speech SLM**: a fine-tuned, thinking-disabled
-  `Qwen/Qwen3-1.7B` quantized to `Q4_K_M` GGUF that turns the spotted gloss
-  sequence into plain English speech requests (≤ 25 words), with
-  whisper.cpp ASR context and Piper TTS output.
-- **30 Hz fusion loop**: camera frames (pose) aligned by timestamp with UDP
-  wrist telemetry (IMU/sEMG) → `assemble_104_frame` → spotter debounce
-  (whole-word latch + letter cooldown) → utterance accumulator (`SPELL:`
-  coalescing, 21-IDLE-frame commit) → orchestrator → LLM → TTS.
-  When no wrist boards are attached, the pipeline degrades to a
-  **webcam-only fallback**: the `[84:104]` sensor block is zero-filled and
-  the loop keeps running at 30 Hz.
+**Quick links:** [📐 Architecture](docs/architecture.md) · [🤖 Jetson Deployment](docs/jetson_deployment.md) · [🔩 Hardware / CAD](hardware/cad/) · [🔌 sEMG Bio-Amp](docs/hardware_bio_amp.md) · [📄 System PDF](docs/pdf/hearmeout.pdf) · [🚀 Repo](https://github.com/DrRedex/Operation-HearMeOut)
 
----
+## 🌟 Highlights
 
-## Repository layout
+- 🔥 **Real-time, on-device inference** — Jetson Orin Nano 8 GB, 30 Hz sensor-fusion loop with a 33 ms/frame budget. The spotter itself measures ~1.2–1.7 ms/frame on-device (CPU ONNX Runtime, per [`docs/jetson_deployment.md`](docs/jetson_deployment.md) §2).
+- 🧤 **Physical sensors + vision fusion** — 21-keypoint hand pose `[0:84]` + dual-wrist IMU/sEMG telemetry `[84:104]` fused into a single 104-dim feature vector, timestamp-aligned per frame.
+- 🗣️ **Bidirectional voice loop** — partner speech → whisper.cpp ASR → SLM context → Piper TTS answer. Conversation flows **both ways**, fully offline.
+- 🧠 **Tiny SLM, big sentences** — a ~1.1 GB `Qwen3-1.7B` Q4_K_M GGUF (llama.cpp, port 8080) turns gloss bursts into natural English, ≤ 25 words per utterance.
+- 📦 **Open & reproducible** — checksummed model artifacts, one-command asset fetching, and **13/13 passing verification suites** (`scripts/run_all_tests.py`) — trust it like an engineer, demo it like a showman.
 
-```text
-Hackathon/
-├── .gitignore                    # venv/caches, *.gguf/*.onnx/*.pt/*.bin/*.jsonl, outputs/, …
-├── README.md                     # this file
-├── live_pipeline.py              # Step 3 end-to-end 30 Hz live loop (vision + IMU/sEMG → speech)
-│
-├── model_a/                      # Model A: Sign Spotter (Stages 1–9, frozen)
-│   ├── labels.json               # ← single source of truth: 67-class gloss vocabulary (IDLE + 40 + A–Z)
-│   ├── checkpoints/              # best_model.pt, calibrated_model.pt (git-ignored)
-│   ├── model_a.onnx              # exported spotter graph (git-ignored)
-│   ├── sanity_stage1..5.py       # Stage 1–5 verifications (frozen)
-│   ├── verify_stage6..9.py       # Stage 6–9 verifications (frozen)
-│   ├── verify_vision_udp.py      # vision → UDP bridge verification
-│   └── core pipeline modules     # dataset / features / model / train / live_spotter /
-│                                 # udp_receiver / vision_producer / calibrate / export_onnx /
-│                                 # deploy_jetson / benchmark_jetson / record_calibration
-│
-├── model_b/                      # Model B: Translator SLM & audio orchestrator
-│   ├── __init__.py
-│   ├── slm_schema.py             # payload/chatml/output contract (Stage B1)
-│   ├── utterance_buffer.py       # idle-commit utterance accumulation (Stage B1)
-│   ├── noise_injector.py         # deterministic sensor-noise corruption (Stage B2)
-│   ├── generate_dataset.py       # synthetic train/val JSONL generator (Stage B2)
-│   ├── asr_context.py            # VAD + whisper.cpp bridge, rolling 3-turn context
-│   ├── orchestrator.py           # gloss → speech orchestration, LLM client, budget checks
-│   ├── jetson_runner.py          # llama-server lifecycle + 8 GB headroom report
-│   ├── benchmark_budget.py       # per-stage latency-budget profiler
-│   ├── tts_output.py             # Piper TTS (headless PCM fallback)
-│   ├── run_model_b.py            # end-to-end acceptance runner & CLI (mock | dry-run | sensors | live)
-│   ├── verify_stageB1..B3, B6..B9.py, verify_live_asr.py   # frozen verification suites
-│   ├── checkpoints/              # placeholder (.gitkeep) — downloaded GGUF lives in artifacts/
-│   ├── data/                     # generated train.jsonl / val.jsonl / dataset_report.json (git-ignored)
-│   └── artifacts/                # 🔒 protected: gguf, .sha256, gguf_manifest.json
-│       ├── model_b_qwen3_1.7b_q4_k_m.gguf          (~1.1 GB, git-ignored, protected)
-│       ├── model_b_qwen3_1.7b_q4_k_m.gguf.sha256   (checksum, tracked)
-│       └── gguf_manifest.json                      (metadata, tracked)
-│
-├── model_b/train_bundle/         # Self-contained, uploadable training kit (DGX Spark / Colab)
-│   ├── train.jsonl / val.jsonl   # 3,000 / 200 SFT examples — sync with sync_bundle_data.py
-│   ├── schema_contract.py        # stdlib-only contract mirror (Stage B1 parity)
-│   ├── train_slm.py              # QLoRA/BF16 fine-tuning CLI (--dry-run supported)
-│   ├── eval_slm.py               # evaluate LoRA / GGUF / llama-server → eval_report.json
-│   ├── export_gguf.py            # merge LoRA → Q4_K_M GGUF → .sha256 + manifest
-│   ├── sync_bundle_data.py       # mirror/regenerate bundle datasets deterministically
-│   ├── configs/colab_t4_l4.json, dgx_spark.json
-│   ├── Dockerfile_DGX_Spark      # NVIDIA PyTorch 25.11 + Unsloth
-│   └── requirements_colab.txt, README_TRAIN.md
-│
-├── scripts/
-│   ├── fetch_pretrained.py       # fetch/verify YOLO11n-Pose, whisper.cpp, Piper; verify GGUF sha256
-│   ├── run_all_tests.py          # discover + run all verify_*.py suites with summary table
-│   └── build_docs_pdf.py         # regenerate docs/pdf/*.pdf with pdflatex (see docs/)
-│
-├── hardware/                     # tracked mechanical & electrical deliverables
-│   ├── cad/                      # .step enclosure/mount models + .bgcode prints
-│   └── bio_amplifier/            # sEMG perfboard project sheet, BOM, 3D model
-│
-├── docs/                         # canonical documentation (source-of-truth = code)
-│   ├── architecture.md           # end-to-end system data-flow & contracts
-│   ├── hardware_bio_amp.md       # TLC274CN two-stage sEMG bio-amplifier
-│   ├── mechanical_cad.md         # chest rig / phone / IMU / power mounts
-│   ├── jetson_deployment.md      # Orin Nano setup, TensorRT, networking, power
-│   ├── README-verification-report.md  # teammate-notes vs. code discrepancies
-│   └── pdf/                      # generated publication PDFs (not hand-edited)
-│
-└── deploy/                       # unified on-device deployment assets (placeholder .gitkeep)
-```
+## ℹ️ Overview
 
-> **Protected paths — never delete or modify:**
-> `model_a/labels.json`, `model_b/artifacts/*`, `model_b/data/*`.
-> `model_b/train_bundle/train.jsonl` + `val.jsonl` are kept byte-identical
-> to `model_b/data/` via `sync_bundle_data.py` — Stage B3/B8 verify suites
-> assert exactly this.
+**HearMeOut is a wearable helper that turns signs into spoken English — and understands the answer.** A camera (phone or USB) watches both hands while wrist microcontrollers stream IMU + sEMG readings over UDP. `live_pipeline.py` fuses vision + wrist data into one 104-dim vector, a tiny `SignSpotterBiGRU` (376 K params, 67 gloss classes: `IDLE` + 40 signs + `A`–`Z`) turns the stream into debounced *glosses* (whole-word latch + letter cooldown for spell-outs), and a small on-device LLM converts each utterance into a natural spoken reply via Piper TTS. No wrist boards? No problem — the sensor block is zero-filled and the loop keeps running (webcam-only fallback).
 
----
+The loop is built like real edge firmware: timestamp alignment, debounce, utterance commit after 21 idle frames, `SPELL:` coalescing, llama-server 8 GB headroom checks, and a headless PCM TTS fallback — so it behaves at the booth, not just in a notebook.
 
-## Fresh-clone setup
+### 👥 Who Made This
 
-Requires Python **3.13+** (the shared `.venv` was built against 3.13) and
-`pip`.
+Built by a **three-person hackathon team** that splits the work the way the system itself splits the signal — hardware, firmware, and the ML edge:
 
-```sh
-# 1. Create the shared environment (one venv for Model A and Model B).
+- 🧠 **Mohamed Faiz Padinjara Valappil** — AI/ML pipeline & edge deployment, plus bio-amp electronics design. From the sign-spotter and on-device SLM to the Jetson bring-up (`live_pipeline.py` → `run_ipwebcam_trt.py`) — and the two-stage sEMG bio-amplifier that captures the muscle signal in the first place.
+- 🔌 **Maxwell Kendall** — bio-amp electronics design & perfboard assembly. The TLC274CN two-stage differential amplifier in `hardware/bio_amplifier/` — designed, assembled, and shipped with a BOM, build sheet, and 3D model.
+- 🛠️ **Lyubomir Sbirkov** — electronics assembly, sensors, and I/O firmware & software. The wrist boards (ESP32-S3 + LSM6DS3, Nano ESP32 + BNO055) and the UDP telemetry that carry IMU + sEMG into the fusion loop — the system's physical voice.
+
+No big lab and no army of interns — just three people who wired the boards, tuned the models, and ran the demos. That's exactly why sign → speech works as one loop instead of three slides. The project is public on [GitHub](https://github.com/DrRedex/Operation-HearMeOut), every doc is cross-checked against the code, conflicts are tracked openly in [`docs/README-verification-report.md`](docs/README-verification-report.md), and raw teammate chats stay out of the repo by design.
+
+### ⚡ Where It Fits (Edge AI & Ecosystem)
+
+Cloud translation is a non-starter in a noisy hall with no signal: every round-trip adds latency, needs connectivity, and ships your signing data somewhere else. Pure-camera pipelines miss the *physical* story — wrist IMU and forearm sEMG capture signing dynamics cameras can't see — and pure-wearable rigs lose multimodal context. HearMeOut sits in the middle: **all detection, fusion, LLM, ASR, and TTS on one 8 GB Jetson**, real hardware in the loop (camera, ESP32 wrist boards, bio-amp, phone audio), ~33 ms per-frame fusion, and utterance-level LLM replies (~300–500 ms). That's the Edge AI sweet spot: low latency, offline-first, privacy-preserving, and impossible to ignore at a demo table.
+
+### ❓ Quick Answers
+
+- **Does this solve my problem?** Need real-time sign/gesture → spoken output with a physical-sensor story and zero cloud dependency (assistive comms, hackathon demo, edge research)? Yes — this is exactly it.
+- **Can I use this code?** Yes. Python 3.13+, deps install in minutes, and there's a fully offline `mock` mode plus headless simulator modes, so you can run and test it **without any hardware**.
+- **Who made this?** A three-person team — see [👥 Who Made This](#who-made-this).
+- **How can I learn more?** Read [`docs/architecture.md`](docs/architecture.md) → [`docs/jetson_deployment.md`](docs/jetson_deployment.md) → or just run the 13-suite regression below and watch it pass.
+
+## 🚀 Usage Instructions
+
+### ⚙️ Fresh-clone setup (Python 3.13+)
+
+```bash
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
-.venv/bin/pip install -r <requirements.txt>   # see note below
+# Runtime deps (no root requirements.txt by design — Colab/DGX training deps live in train_bundle):
+.venv/bin/pip install numpy torch torchaudio onnxruntime pydantic ultralytics
+# Optional extras for full voice: piper, whisper.cpp CLI + ggml-tiny.en.bin, llama-cpp-python / llama-server
 ```
 
-> **Note:** the repo intentionally tracks no root `requirements.txt`
-> (`requirements.txt` is whitelisted in `.gitignore` for when you add one).
-> Today the pinned dependency manifests are:
->
-> - `model_b/train_bundle/requirements_colab.txt` — Colab/DGX training deps.
-> - Install the runtime deps explicitly, e.g.
->   `numpy torch torchaudio onnxruntime pydantic ultralytics`,
->   plus *optional* `piper` (TTS), whisper.cpp CLI, and `llama-cpp-python`
->   / a running `llama-server` for live mode.
+> Weight files are **fetched and checksum-verified, not bundled** in git.
 
-### 2. Fetch / verify pretrained assets
-
-```sh
-# Offline check: verifies the Model B GGUF against its .sha256 in artifacts/.
+```bash
+# Offline check: verifies the SLM GGUF against its tracked .sha256 (no network).
 .venv/bin/python scripts/fetch_pretrained.py --verify-only
 
-# Download the deployment weights (YOLO11n-Pose, whisper.cpp, Piper ONNX)
-# into deploy/assets/ (skip files already present), then verify everything.
+# Download deployment weights (YOLO pose, whisper.cpp, Piper) into deploy/assets/.
 .venv/bin/python scripts/fetch_pretrained.py --all
 ```
 
-- **Model B GGUF**: never downloaded — it is an artifact of the training
-  pipeline. If missing or checksum-mismatched, the script prints exact
-  recovery steps: `model_b/train_bundle/export_gguf.py --adapter … --output-dir model_b/artifacts`
-  on the training host, or `scp` the 3 artifact files back into
-  `model_b/artifacts/`.
-- `--verify-only` exits `0` when the GGUF checksum matches; missing
-  fetchable weights are reported but do not fail the check.
+### ✅ Prove it works (13/13 suites)
 
-### 3. Run the regression suite (13 suites)
-
-Discovers and runs **every** `verify_*.py` in the tree sequentially with a
-summary table; exits non-zero on any failure.
-
-```sh
-.venv/bin/python scripts/run_all_tests.py            # all 13 suites
-.venv/bin/python scripts/run_all_tests.py --list     # just list them
-.venv/bin/python scripts/run_all_tests.py --timeout 3600   # per-suite timeout
+```bash
+.venv/bin/python scripts/run_all_tests.py --list     # the 13 verification suites
+.venv/bin/python scripts/run_all_tests.py            # run them all (currently 13/13 PASS)
 ```
 
-Current baseline: **13/13 PASS** (`verify_stage6..9`, `verify_vision_udp`,
-`verify_stageB1..B3`, `verify_stageB6..B9`, `verify_live_asr`).
+### 🧪 Run it before you even own hardware
 
----
-
-## Hardware & documentation
-
-- **Docs** start at [`docs/architecture.md`](docs/architecture.md)
-  (system), [`docs/hardware_bio_amp.md`](docs/hardware_bio_amp.md)
-  (bio-amplifier), [`docs/mechanical_cad.md`](docs/mechanical_cad.md)
-  (enclosures/mounts), and [`docs/jetson_deployment.md`](docs/jetson_deployment.md)
-  (device setup). Discrepancies between teammate notes and the code are
-  tracked in [`docs/README-verification-report.md`](docs/README-verification-report.md)
-  — the **code is the source of truth**.
-- **Hardware deliverables** live in [`hardware/`](hardware/)
-  (`hardware/cad/` `.step` models + `.bgcode` prints, `hardware/bio_amplifier/`
-  perfboard sheet/BOM/3D). Raw teammate chat logs stay out of the repo
-  (git-ignored `_teammate_docs/`).
-- **PDF documentation** is generated, not hand-edited:
-  `python scripts/build_docs_pdf.py` (requires `pdflatex`), output in
-  `docs/pdf/`.
-
----
-
-## Running Model B end-to-end (`model_b/run_model_b.py`)
-
-```sh
-# --mode mock (default): deterministic offline/CI run — mock translator +
-# mock ASR/TTS + dry-run JetsonRunner + latency-budget summary.
-# No external binaries, GPU, GGUF, or network required.
-.venv/bin/python model_b/run_model_b.py
-
-# --mode dry-run: validates the Jetson deployment lifecycle, llama-server
-# command construction (-c 1024), 8 GB headroom report, and benchmark
-# profiler — no 1.1 GB GGUF needed.
-.venv/bin/python model_b/run_model_b.py --mode dry-run
-
-# --mode sensors: end-to-end 30 Hz live sensor loop (vision [0:84] fused
-# with loopback UDP IMU/sEMG [84:104] through spotter -> accumulator ->
-# orchestrator -> TTS), plus a webcam-only fallback pass. Fully simulated —
-# no camera, weights, GGUF, or hardware required.
-.venv/bin/python model_b/run_model_b.py --mode sensors
-.venv/bin/python model_b/run_model_b.py --mode sensors --sensor-frames 480 \
-    --sensor-glosses HELLO WATER THANK-YOU
-
-# --mode live: talk to a running llama-server endpoint (default origin
-# http://127.0.0.1:8080), optionally cross-check artifact SHA-256s, then run
-# sample (or interactive) turns and print a structured JSON summary.
-.venv/bin/python model_b/run_model_b.py --mode live \
-    --url http://127.0.0.1:8080 --verify-sha256 --glosses HELLO WATER
-.venv/bin/python model_b/run_model_b.py --mode live --interactive \
-    --json-report /tmp/live_report.json
+```bash
+.venv/bin/python model_b/run_model_b.py                                # offline mock: translator + SLM + TTS
+.venv/bin/python model_b/run_model_b.py --mode sensors \
+    --sensor-glosses HELLO WATER THANK-YOU                              # simulated 30 Hz sensor loop
+.venv/bin/python live_pipeline.py --smoke                              # headless contract checks
+.venv/bin/python live_pipeline.py --sim --frames 240                   # simulated end-to-end loop
 ```
 
-Useful flags: `--samples N` (latency-benchmark samples, default 25),
-`--json-report PATH` (write the machine-readable JSON summary),
-`--verify-sha256` (GGUF manifest/.sha256/file hash cross-check).
+### 🤖 Desktop demo (webcam-only or with wrist boards)
 
----
-
-## Running the live pipeline (`live_pipeline.py`)
-
-```sh
-# Headless smoke / contract checks — no camera, weights, or temp files.
-.venv/bin/python live_pipeline.py --smoke
-
-# Simulated end-to-end loop (scripted vision/spotter + real localhost UDP).
-.venv/bin/python live_pipeline.py --sim --frames 240
-
-# Real loop on the device (Jetson Orin Nano defaults shown):
+```bash
 .venv/bin/python live_pipeline.py --live --camera 0 \
     --pose-model deploy/assets/yolo11n-pose.pt \
-    --spotter-onnx model_a/model_a.onnx \
-    --labels model_a/labels.json \
-    --url http://127.0.0.1:8080 \
-    --piper-cmd piper --piper-model deploy/assets/en_US-lessac-medium.onnx
-
-# Webcam-only fallback (no wrist boards): disable the UDP receiver entirely.
-.venv/bin/python live_pipeline.py --live --camera 0 \
-    --pose-model deploy/assets/yolo11n-pose.pt --no-udp
+    --spotter-onnx model_a/model_a.onnx --labels model_a/labels.json \
+    --url http://127.0.0.1:8080 --piper-cmd piper \
+    --piper-model deploy/assets/en_US-lessac-medium.onnx
+# No wrist boards? Add --no-udp for the webcam-only fallback.
 ```
 
-> **Model choice for sign spotting (applied ruling):** the sign/hand
-> pipeline needs the **21-keypoint hand-pose model** (`chrismuntean/
-> YOLO11n-pose-hands` → `hand_pose21_fp16.engine`, `run_ipwebcam_trt.py`'s
-> default `--engine`). `deploy/assets/yolo11n-pose.pt` in the examples
-> above is the COCO **17-keypoint full-body** model for the desktop demo
-> path only — feeding it into the 21-kp hand feature pipeline saturates
-> IDLE and spams `W` (see `docs/jetson_deployment.md` §3 and
-> `docs/README-verification-report.md`).
+### 🔥 The hackathon demo path (Jetson Orin Nano + phone)
 
-Key flags: `--camera` (index, video file, or gstreamer pipeline string),
-`--pose-model` (YOLO11n-Pose `.pt` / `.onnx` / `.engine`), `--spotter-onnx`
-(SpotterBiGRU ONNX graph), `--labels`, `--left-port`/`--right-port`/`--udp-host`
-(UDP wrist telemetry), `--no-udp` (webcam-only fallback), `--url`
-(`llama-server` origin, default headless mock client), `--piper-cmd` +
-`--piper-model` (real TTS), `--frames` / `--max-seconds` / `--glosses`
-(simulated loop), `--conf-thres` / `--device` / `--imgsz` (pose backend),
-`--log-level`.
+Point a phone at the signed conversation via IP Webcam (`adb forward tcp:8081 tcp:8080` or an SSH tunnel), serve the SLM, then run the TensorRT FP16 loop:
 
----
+```bash
+# Terminal 1 — serve the SLM (≈1.1 GB GGUF, port 8080):
+llama-server -m model_b/artifacts/model_b_qwen3_1.7b_q4_k_m.gguf \
+    -c 1024 -ngl 99 --load-mode none --port 8080    # older llama.cpp builds: use --no-mmap
 
-## Conventions
+# Terminal 2 — the real deal:
+.venv/bin/python run_ipwebcam_trt.py \
+    --camera-url http://127.0.0.1:8081/video \
+    --engine deploy/assets/hand_pose21_fp16.engine \
+    --spotter-onnx model_a/model_a.onnx --labels model_a/labels.json \
+    --whisper-bin ~/whisper.cpp/build/bin/whisper-cli \
+    --whisper-model deploy/assets/ggml-tiny.en.bin \
+    --llm-url http://127.0.0.1:8080 \
+    --piper-cmd piper --piper-model deploy/assets/en_US-lessac-medium.onnx \
+    --max-seconds 120
+```
 
-1. **`model_a/` is frozen/read-only.** Do not move, rename, or edit anything
-   inside it; relative imports and the Stage 1–9 verification scripts must
-   keep working.
-2. **One vocabulary, one source of truth.** Model B reads the gloss map
-   directly from `model_a/labels.json` by reference (`model_b.load_labels()`)
-   — no copies.
-3. **One environment.** All Python work reuses the shared `.venv/`, never
-   create a second virtual environment.
-4. **`train_bundle/` is self-contained.** Zip it and upload to Colab/DGX;
-   never import paths back into the repo from inside it. Keep bundle datasets
-   in sync with `python model_b/train_bundle/sync_bundle_data.py --force`.
-5. **Raw teammate chats stay in `_teammate_docs/`** (git-ignored). Only
-   clean, verified deliverables and documentation belong in `hardware/`,
-   `docs/`, and this README.
+> ⚠️ **The #1 gotcha:** sign spotting needs the **21-keypoint hand model** (`hand_pose21_fp16.engine`, exported on-device per `docs/jetson_deployment.md` §3). The 17-keypoint COCO `yolo11n-pose.pt` is desktop-demo only — feeding it to the hand pipeline saturates `IDLE` and spams `W`.
+
+### 🎬 Demo visuals — ready for your media
+
+Judges skim fast: drop screenshots / GIFs / a demo clip here (add files under `docs/media/`).
+
+```text
+![Live demo GIF](docs/media/demo.gif)        <!-- add your demo clip -->
+![Wearable rig photo](docs/media/rig.jpg)      <!-- add a rig photo -->
+![Pipeline screenshot](docs/media/pipeline.png) <!-- add a loop/screenshot -->
+```
+
+## 📚 Learn More & Repo Map
+
+| Area | What's inside | Start here |
+|---|---|---|
+| 📖 Docs | Architecture, Jetson deployment, bio-amp, mechanical CAD, verification report | [`docs/architecture.md`](docs/architecture.md) |
+| 🧤 Model A | Sign spotter pipeline: features, BiGRU, calibrate, export ONNX, deploy/benchmark Jetson | [`model_a/`](model_a/) · [`labels.json`](model_a/labels.json) |
+| 🗣️ Model B | Qwen3-1.7B SLM: utterance buffer, orchestrator, ASR context, TTS, `run_model_b.py` CLI | [`model_b/run_model_b.py`](model_b/run_model_b.py) |
+| 🏋️ Training kit | Self-contained QLoRA bundle for Colab / DGX Spark → GGUF export | [`model_b/train_bundle/README_TRAIN.md`](model_b/train_bundle/README_TRAIN.md) |
+| 🛠️ Scripts | Fetch/verify weights, run 13 verification suites, rebuild PDFs | [`scripts/`](scripts/) |
+| 🔩 Hardware | Chest-rig / phone / Jetson / IMU / battery mounts (`.step` + `.bgcode`) + sEMG bio-amp perfboard, BOM, 3D | [`hardware/`](hardware/) · [`docs/hardware_bio_amp.md`](docs/hardware_bio_amp.md) |
+| 📄 PDFs | Generated publication PDF (LaTeX-driven, never hand-edited) | [`docs/pdf/hearmeout.pdf`](docs/pdf/hearmeout.pdf) |
+| 🚀 Deploy | On-device assets fetched into `deploy/assets/` | [`deploy/`](deploy/) · [`docs/jetson_deployment.md`](docs/jetson_deployment.md) |
+
+**Contributor notes:** `model_a/` is frozen/read-only · one shared `.venv`, never a second one · the vocabulary lives in exactly one place — `model_a/labels.json` (no copies) · `model_b/artifacts/`, `model_b/data/`, and the `train_bundle` datasets are checksummed/protected (never edit) · raw teammate chats stay in git-ignored `_teammate_docs/`.
