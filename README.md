@@ -2,7 +2,7 @@
 
 A wearable **sign → speech** assistant that runs **100 % on-device** — no cloud, no API keys, no internet needed. Built for a physical hackathon's **Edge AI track**, it fuses **camera vision + physical wrist sensors + a tiny on-device language model** into one real-time loop: *you sign → it understands → it speaks for you (and listens back).*
 
-**Quick links:** [Architecture](docs/architecture.md) · [Jetson Deployment](docs/jetson_deployment.md) · [Hardware / CAD](hardware/cad/) · [sEMG Bio-Amp](docs/hardware_bio_amp.md) · [System PDF](docs/pdf/hearmeout.pdf) · [Repo](https://github.com/DrRedex/Operation-HearMeOut)
+**Quick links:** [Architecture](docs/architecture.md) · [Jetson Deployment](docs/jetson_deployment.md) · [Hardware / CAD](hardware/cad/) · [sEMG Bio-Amp](docs/hardware_bio_amp.md) · [System PDF](docs/pdf/hearmeout.pdf) · [Demo Video](https://youtu.be/zqb7hFVvBCM) · [Repo](https://github.com/DrRedex/Operation-HearMeOut)
 
 ## Highlights
 
@@ -161,6 +161,8 @@ llama-server -m model_b/artifacts/model_b_qwen3_1.7b_q4_k_m.gguf \
 > **The main pitfall:** sign spotting needs the **21-keypoint hand model** (`hand_pose21_fp16.engine`, exported on-device per `docs/jetson_deployment.md` §3). The 17-keypoint COCO `yolo11n-pose.pt` is desktop-demo only — feeding it to the hand pipeline saturates `IDLE` and spams `W`.
 
 ### Demo visuals — add your media
+
+Live demo video: [youtu.be/zqb7hFVvBCM](https://youtu.be/zqb7hFVvBCM)
 
 Add screenshots, GIFs, or a demo clip here so reviewers can skim the demo instantly (files live under `docs/media/`).
 
