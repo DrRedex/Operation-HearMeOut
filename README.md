@@ -39,6 +39,54 @@ Cloud translation is a non-starter in a noisy hall with no signal: every round-t
 - **Who made this?** A three-person team — see [👥 Who Made This](#who-made-this).
 - **How can I learn more?** Read [`docs/architecture.md`](docs/architecture.md) → [`docs/jetson_deployment.md`](docs/jetson_deployment.md) → or just run the 13-suite regression below and watch it pass.
 
+### 🔁 How It Works — One Diagram
+
+Everything below runs in a single loop on the Jetson — the phone is only a camera + mic + speaker bridge.
+
+```mermaid
+flowchart LR
+    subgraph IN["📱 Physical Inputs & Phone Bridge"]
+        direction TB
+        CAM["📷 Phone Camera — IP Webcam :8081"]
+        WRIST["🧪 Bio-Amp sEMG + Wrist IMUs — UDP :5001 / :5002"]
+        MIC["🎙️ Partner Mic — IP Webcam Audio :8081 · Echo Gate"]
+    end
+
+    subgraph EDGE["🤖 Jetson Orin Nano — 100% On-Device Edge AI (Offline · ~13 ms/frame)"]
+        direction TB
+        POSE["🖐️ TensorRT FP16 Hand Pose — hand_pose21_fp16.engine"]
+        FUSE["🧩 Time-Aligned 104-D Fusion — assemble_104_frame"]
+        SPOT["⚡ LiveSpotter Gesture + Pause Batching — --utterance-pause-s"]
+        LLM["🗣️ Local llama.cpp Quantized LLM :8080 — Gloss → English"]
+        ASR["👂 Local whisper.cpp CUDA ASR — ggml-tiny.en.bin"]
+        TTS["🔊 Local Piper Neural TTS — 22.05 → 44.1 kHz PCM"]
+    end
+
+    subgraph OUT["🔊 Bidirectional Outputs"]
+        direction TB
+        SPEAKER["📱 Phone Speaker — POST /audio/upload · /audioin.wav (echo-gated)"]
+        TXT["📄 Local Partner Transcript Display"]
+    end
+
+    CAM --> POSE
+    WRIST --> FUSE
+    MIC --> ASR
+    POSE --> FUSE
+    FUSE --> SPOT
+    SPOT --> LLM
+    ASR --> LLM
+    LLM --> TTS
+    TTS --> SPEAKER
+    ASR --> TXT
+    SPEAKER -. "echo gate · pause mic" .-> MIC
+```
+
+**Why the Edge AI architecture matters (what to say at the booth):**
+
+- ⚡ **Zero internet / cloud latency** — every frame, gloss, and word is processed inside the Jetson: no round-trips, no queues, no “buffering…” in a crowded hall.
+- 🔒 **Full biometric & voice privacy** — signing motion, muscle signals, and conversation audio never leave the device; nothing is uploaded or logged.
+- 🎯 **Deterministic real-time fusion** — a fixed 30 Hz loop with timestamp-aligned multimodal fusion behaves identically offline — demo it with the hotspot switched off.
+
 ## 🚀 Usage Instructions
 
 ### ⚙️ Fresh-clone setup (Python 3.13+)
