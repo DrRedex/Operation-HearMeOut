@@ -176,6 +176,49 @@ class TrtPoseDetector:
         cudart.cudaFree(self.d_out)
 
 
+
+def wait_for_demo_ready(
+    vp: VisionProducer,
+    rx_aligned: UdpReceiver,
+    *,
+    llm_url: str = "",
+    require_imu: bool = False,
+    timeout_s: float = 5.0,
+) -> dict[str, bool]:
+    """Block briefly until camera (and optional dependencies) respond, with a hard timeout."""
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    cam_ready = False
+    imu_ready = False
+
+    while time.monotonic() < deadline:
+        now_s = time.monotonic()
+        if not cam_ready:
+            pose104 = vp.produce_once(timeout=0.25)
+            if pose104 is not None:
+                cam_ready = True
+        if not imu_ready and sensor_available(rx_aligned, now_s):
+            imu_ready = True
+        if cam_ready and (imu_ready or not require_imu):
+            break
+        time.sleep(0.05)
+
+    llm_ready = False
+    if llm_url:
+        for check_path in ("/health", "/v1/models"):
+            try:
+                req = urllib.request.Request(f"{llm_url.rstrip('/')}{check_path}", method="GET")
+                with urllib.request.urlopen(req, timeout=0.5) as resp:
+                    if 200 <= resp.status < 300:
+                        llm_ready = True
+                        break
+            except Exception:
+                continue
+
+    status = {"camera": cam_ready, "imu": imu_ready, "llm": llm_ready}
+    print(f"[ready] camera={cam_ready} imu={imu_ready} llm={llm_ready}")
+    return status
+
+
 def translate_glosses(url: str, glosses: list[str]) -> str:
     req = urllib.request.Request(
         f"{url.rstrip('/')}/v1/chat/completions",
@@ -417,6 +460,9 @@ def main() -> None:
     parser.add_argument("--piper-model", default="")
     parser.add_argument("--utterance-pause-s", type=float, default=0.9)
     parser.add_argument("--max-utterance-glosses", type=int, default=4)
+    parser.add_argument("--startup-timeout-s", type=float, default=5.0)
+    parser.add_argument("--require-imu", action="store_true")
+    parser.add_argument("--wait-enter", action="store_true")
     parser.add_argument("--whisper-bin", default="")
     parser.add_argument("--whisper-model", default="")
     parser.add_argument("--whisper-url", default="")
