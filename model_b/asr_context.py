@@ -23,8 +23,9 @@ The buffer also wires the *live microphone* path — silero-vad (ONNX, CPU,
    ``flush()`` force-closes anything still open at end-of-stream.
 3. :class:`WhisperCppRunner` — passes each completed segment to
    ``whisper-cli`` (subprocess CLI; works with any GGML model such as
-   ``ggml-tiny.en-q5_0.bin`` / ``ggml-base.en-q5_0.bin``) or POSTs the
-   segment WAV to a whisper.cpp HTTP ``/inference`` endpoint (see
+   ``ggml-tiny.en.bin`` / ``ggml-base.en.bin`` — the ``…-q5_0.bin``
+   quantized variants are equally valid — or POSTs the segment WAV to a
+   whisper.cpp HTTP ``/inference`` endpoint (see
    :class:`WhisperCppConfig`).
 4. :meth:`ASRContextBuffer.process_speech_stream` / ``feed_audio`` /
    ``flush_audio`` glue segmentation -> transcription -> rolling
@@ -363,9 +364,10 @@ class WhisperCppConfig:
 
         whisper-cli -m <model> -f in.wav -otxt --output-file out.txt
 
-    and works with any GGML checkpoint — e.g. ``ggml-tiny.en-q5_0.bin`` or
-    ``ggml-base.en-q5_0.bin`` placed on the device (this module never
-    downloads weights).  Pass extra flags via ``cli_args``
+    and works with any GGML checkpoint — e.g. ``ggml-tiny.en.bin`` or
+    ``ggml-base.en.bin`` (quantized ``…-q5_0.bin`` variants also work)
+    placed on the device (this module never downloads weights).  Pass
+    extra flags via ``cli_args``
     (``("--language", "en", "--threads", "4")``).
     """
 

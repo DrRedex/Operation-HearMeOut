@@ -231,7 +231,7 @@ exit 0
     )
     fake_bin.chmod(0o755)
     cli_runner = WhisperCppRunner(
-        WhisperCppConfig(binary=str(fake_bin), model="/srv/ggml-tiny.en-q5_0.bin")
+        WhisperCppConfig(binary=str(fake_bin), model="/srv/ggml-tiny.en.bin")
     )
     cli_text = cli_runner.run(_pcm16([7000] * (cs * 8)), sr)
     check("whisper: CLI handoff via fake binary (no whisper installed)",

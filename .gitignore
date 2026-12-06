@@ -69,3 +69,6 @@ dist/
 !model_b/artifacts/*.sha256
 !**/requirements*.txt
 !**/verify_*.py
+
+# Local teammate notes and raw chat exports
+_teammate_docs/

@@ -74,7 +74,20 @@ Hackathon/
 │
 ├── scripts/
 │   ├── fetch_pretrained.py       # fetch/verify YOLO11n-Pose, whisper.cpp, Piper; verify GGUF sha256
-│   └── run_all_tests.py          # discover + run all verify_*.py suites with summary table
+│   ├── run_all_tests.py          # discover + run all verify_*.py suites with summary table
+│   └── build_docs_pdf.py         # regenerate docs/pdf/*.pdf with pdflatex (see docs/)
+│
+├── hardware/                     # tracked mechanical & electrical deliverables
+│   ├── cad/                      # .step enclosure/mount models + .bgcode prints
+│   └── bio_amplifier/            # sEMG perfboard project sheet, BOM, 3D model
+│
+├── docs/                         # canonical documentation (source-of-truth = code)
+│   ├── architecture.md           # end-to-end system data-flow & contracts
+│   ├── hardware_bio_amp.md       # TLC274CN two-stage sEMG bio-amplifier
+│   ├── mechanical_cad.md         # chest rig / phone / IMU / power mounts
+│   ├── jetson_deployment.md      # Orin Nano setup, TensorRT, networking, power
+│   ├── README-verification-report.md  # teammate-notes vs. code discrepancies
+│   └── pdf/                      # generated publication PDFs (not hand-edited)
 │
 └── deploy/                       # unified on-device deployment assets (placeholder .gitkeep)
 ```
@@ -144,6 +157,25 @@ Current baseline: **13/13 PASS** (`verify_stage6..9`, `verify_vision_udp`,
 
 ---
 
+## Hardware & documentation
+
+- **Docs** start at [`docs/architecture.md`](docs/architecture.md)
+  (system), [`docs/hardware_bio_amp.md`](docs/hardware_bio_amp.md)
+  (bio-amplifier), [`docs/mechanical_cad.md`](docs/mechanical_cad.md)
+  (enclosures/mounts), and [`docs/jetson_deployment.md`](docs/jetson_deployment.md)
+  (device setup). Discrepancies between teammate notes and the code are
+  tracked in [`docs/README-verification-report.md`](docs/README-verification-report.md)
+  — the **code is the source of truth**.
+- **Hardware deliverables** live in [`hardware/`](hardware/)
+  (`hardware/cad/` `.step` models + `.bgcode` prints, `hardware/bio_amplifier/`
+  perfboard sheet/BOM/3D). Raw teammate chat logs stay out of the repo
+  (git-ignored `_teammate_docs/`).
+- **PDF documentation** is generated, not hand-edited:
+  `python scripts/build_docs_pdf.py` (requires `pdflatex`), output in
+  `docs/pdf/`.
+
+---
+
 ## Running Model B end-to-end (`model_b/run_model_b.py`)
 
 ```sh
@@ -202,6 +234,15 @@ Useful flags: `--samples N` (latency-benchmark samples, default 25),
     --pose-model deploy/assets/yolo11n-pose.pt --no-udp
 ```
 
+> **Model choice for sign spotting (applied ruling):** the sign/hand
+> pipeline needs the **21-keypoint hand-pose model** (`chrismuntean/
+> YOLO11n-pose-hands` → `hand_pose21_fp16.engine`, `run_ipwebcam_trt.py`'s
+> default `--engine`). `deploy/assets/yolo11n-pose.pt` in the examples
+> above is the COCO **17-keypoint full-body** model for the desktop demo
+> path only — feeding it into the 21-kp hand feature pipeline saturates
+> IDLE and spams `W` (see `docs/jetson_deployment.md` §3 and
+> `docs/README-verification-report.md`).
+
 Key flags: `--camera` (index, video file, or gstreamer pipeline string),
 `--pose-model` (YOLO11n-Pose `.pt` / `.onnx` / `.engine`), `--spotter-onnx`
 (SpotterBiGRU ONNX graph), `--labels`, `--left-port`/`--right-port`/`--udp-host`
@@ -226,3 +267,6 @@ Key flags: `--camera` (index, video file, or gstreamer pipeline string),
 4. **`train_bundle/` is self-contained.** Zip it and upload to Colab/DGX;
    never import paths back into the repo from inside it. Keep bundle datasets
    in sync with `python model_b/train_bundle/sync_bundle_data.py --force`.
+5. **Raw teammate chats stay in `_teammate_docs/`** (git-ignored). Only
+   clean, verified deliverables and documentation belong in `hardware/`,
+   `docs/`, and this README.

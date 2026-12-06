@@ -3,10 +3,15 @@
 
 Targets (deployment-time downloads, default dir ``deploy/assets/``):
 
-  * YOLO11n-Pose hand/pose detector weights  -> ``yolo11n-pose.pt``
-  * whisper.cpp ``ggml-tiny.en-q5_0.bin``    -> ``ggml-tiny.en-q5_0.bin``
-  * Piper TTS ``en_US-lessac-medium`` voice  -> ``en_US-lessac-medium.onnx``
-                                               ``en_US-lessac-medium.onnx.json``
+  * YOLO11n-Pose weights (COCO 17-kp full-body; *desktop* demo path only
+    — the hand/sign pipeline needs the 21-kp hand model, exported
+    on-device, see ``docs/jetson_deployment.md`` §3)
+                                                -> ``yolo11n-pose.pt``
+  * whisper.cpp ``ggml-tiny.en.bin`` (standard tiny.en checkpoint; the
+    ``ggml-tiny.en-q5_0.bin`` quantized variant is also valid if a
+    deployment pinned that name)                -> ``ggml-tiny.en.bin``
+  * Piper TTS ``en_US-lessac-medium`` voice     -> ``en_US-lessac-medium.onnx``
+                                                ``en_US-lessac-medium.onnx.json``
 
 Repo-owned artifact (never downloaded; always checksum-verified):
 
@@ -60,10 +65,10 @@ ASSETS: tuple[tuple[str, str], ...] = (
         ),
     ),
     (
-        "ggml-tiny.en-q5_0.bin",
+        "ggml-tiny.en.bin",
         (
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
-            "ggml-tiny.en-q5_0.bin"
+            "ggml-tiny.en.bin"
         ),
     ),
     (

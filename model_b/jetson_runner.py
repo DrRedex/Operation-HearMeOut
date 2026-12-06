@@ -5,13 +5,23 @@ the NVIDIA Jetson Orin Nano (8 GB unified RAM):
 
 - :class:`JetsonDeploymentConfig` — frozen, structured config targeting
   ``model_b/artifacts/model_b_qwen3_1.7b_q4_k_m.gguf`` with ``-c 1024``,
-  configurable ``-ngl`` GPU offload, ``--no-mmap``, a health-check
-  endpoint (``/health`` or ``/v1/models``) and the unified-RAM budget.
+  configurable ``-ngl`` GPU offload, a version-aware memory-load flag
+  (legacy ``--no-mmap`` or modern ``--load-mode``, see below), a
+  health-check endpoint (``/health`` or ``/v1/models``) and the
+  unified-RAM budget.
 - :class:`JetsonRunner` — clean lifecycle management (``start()``,
   ``wait_ready()``, ``stop()``, context-manager support) with a
   deterministic **dry-run / mock-process mode** so everything runs on a
   developer laptop or CI with no physical board, no llama-server binary,
   and no 1.1 GB GGUF file on disk.
+
+Memory-load flag (llama.cpp version gap), see also
+``docs/jetson_deployment.md`` §5.4: modern llama.cpp (≥ b10242,
+PR #20834) replaced the legacy ``--no-mmap`` flag with ``--load-mode``.
+``build_command()`` stays deterministic (legacy ``--no-mmap`` default);
+``auto_command()`` probes the installed ``llama-server --help`` once and
+picks ``--load-mode none`` on modern builds, so real deployments work
+with either llama.cpp version without manual flag editing.
 - RAM helpers — ``system_ram_bytes()`` / ``system_ram_available_bytes()``
   (``/proc/meminfo`` with an ``os.sysconf`` fallback), model footprint
   estimation (real file size or a Q4_K_M constant), a layer-count
@@ -37,6 +47,7 @@ from typing import Any, Callable
 from model_b.orchestrator import (
     GGUF_ARTIFACT,
     LlamaServerConfig,
+    auto_memory_flags,
     build_llama_server_command,
 )
 
@@ -195,9 +206,14 @@ class JetsonDeploymentConfig:
     """Structured deployment config for the Jetson Orin Nano translator.
 
     Defaults target ``model_b/artifacts/model_b_qwen3_1.7b_q4_k_m.gguf``
-    with ``-c 1024``, ``--host 127.0.0.1 --port 8080``, ``-ngl 99`` and
-    ``--no-mmap``. Set ``dry_run=True`` for deterministic laptop/CI runs
-    (no board, no binary, no GGUF file required).
+    with ``-c 1024``, ``--host 127.0.0.1 --port 8080`` and ``-ngl 99``.
+    Set ``dry_run=True`` for deterministic laptop/CI runs (no board, no
+    binary, no GGUF file required).
+
+    Memory-load flag: ``load_mode=None`` keeps the legacy ``--no-mmap``
+    in :meth:`build_command` (deterministic); real deployments can pin
+    ``load_mode="none"`` (modern llama.cpp) or let :meth:`auto_command`
+    probe the installed ``llama-server --help`` and pick the right flag.
     """
 
     model: str | Path = GGUF_ARTIFACT
@@ -209,6 +225,9 @@ class JetsonDeploymentConfig:
     ngl: int = 99
     #: Disable mmap so the 1.1 GB GGUF maps cleanly on the Orin Nano.
     no_mmap: bool = True
+    #: Modern llama.cpp (≥ b10242 / PR #20834) memory-load mode; ``None``
+    #: keeps the legacy ``--no-mmap`` default (or lets the runner probe).
+    load_mode: str | None = None
     #: Health-check endpoint polled by wait_ready().
     health_endpoint: str = HEALTH_ENDPOINT_DEFAULT
     #: Readiness timeout and poll cadence.
@@ -232,18 +251,36 @@ class JetsonDeploymentConfig:
         ep = self.health_endpoint if self.health_endpoint.startswith("/") else f"/{self.health_endpoint}"
         return f"{self.base_url()}{ep}"
 
-    def build_command(self) -> list[str]:
-        """Render the llama-server CLI (reuses the Stage B6 command)."""
-        inner = LlamaServerConfig(
+    def _server_config(self) -> LlamaServerConfig:
+        """Inner Stage B6 config shared by the command renderers."""
+        return LlamaServerConfig(
             model=str(self.model),
             host=self.host,
             port=self.port,
             ctx_size=self.ctx_size,
             ngl=self.ngl,
             no_mmap=self.no_mmap,
+            load_mode=self.load_mode,
             extra_args=self.extra_args,
         )
-        return build_llama_server_command(inner)
+
+    def build_command(self) -> list[str]:
+        """Render the deterministic llama-server CLI (Stage B6 command)."""
+        return build_llama_server_command(self._server_config())
+
+    def auto_command(
+        self, *, binary: str = "llama-server", timeout: float = 8.0
+    ) -> list[str]:
+        """Render the llama-server CLI with version-aware memory-load flags.
+
+        Equivalent to :meth:`build_command`, but when ``load_mode`` is not
+        pinned it probes ``<binary> --help`` once (see
+        :func:`model_b.orchestrator.auto_memory_flags`) and emits
+        ``--load-mode none`` on modern llama.cpp builds, falling back to
+        the legacy ``--no-mmap`` otherwise.
+        """
+        flags = auto_memory_flags(self._server_config(), binary=binary, timeout=timeout)
+        return build_llama_server_command(self._server_config(), memory_flags=flags)
 
 
 #: Minimal duck-typed stand-in for a :class:`subprocess.Popen`.
@@ -317,6 +354,13 @@ class JetsonRunner:
         if self.config.dry_run:
             self.process = _MockProcess(self.command)
         else:
+            # Version-aware memory-load flag: modern llama.cpp (≥ b10242 /
+            # PR #20834) replaced the legacy --no-mmap flag with
+            # --load-mode. Probe the installed binary once (unless the
+            # config pins load_mode or a test seam injects the process)
+            # so either llama.cpp build launches unchanged.
+            if self._process_factory is None and self.config.load_mode is None:
+                self.command = list(self.config.auto_command())
             model_path = Path(self.config.model)
             if self._process_factory is None and not model_path.is_file():
                 raise FileNotFoundError(f"GGUF model not found: {model_path}")

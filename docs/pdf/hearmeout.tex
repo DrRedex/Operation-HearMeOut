@@ -1,0 +1,762 @@
+% =====================================================================
+%  Operation: HearMeOut — Publication Documentation
+%  Build:  pdflatex (see scripts/build_docs_pdf.py)
+%  Content sources: docs/architecture.md, docs/hardware_bio_amp.md,
+%                   docs/mechanical_cad.md, docs/jetson_deployment.md,
+%                   docs/README-verification-report.md, tracked code.
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{textcomp}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\usepackage[many]{tcolorbox}
+\tcbuselibrary{breakable}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black,
+  citecolor=blue!60!black,pdftitle={Operation: HearMeOut -- System Documentation},
+  pdfauthor={Operation: HearMeOut engineering team}]{hyperref}
+
+% ---- colors / styles -------------------------------------------------
+\definecolor{accent}{RGB}{16,86,158}
+\definecolor{accentbg}{RGB}{232,240,248}
+\definecolor{needbg}{RGB}{255,244,229}
+\definecolor{warnbg}{RGB}{255,239,235}
+\definecolor{okbg}{RGB}{235,246,238}
+
+\titleformat{\section}{\large\bfseries\color{accent}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{accent!80!black}}{\thesubsection}{0.8em}{}
+\titleformat{\subsubsection}{\small\bfseries}{\thesubsubsection}{0.8em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\itshape Operation: HearMeOut}
+\fancyhead[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newtcolorbox{note}[1][]{breakable, colback=accentbg, colframe=accent,
+  boxrule=0.6pt, arc=1.5mm, left=2mm, right=2mm, top=1mm, bottom=1mm,
+  title={\small\bfseries #1}}
+\newtcolorbox{warnbox}[1][]{breakable, colback=warnbg, colframe=red!60!black,
+  boxrule=0.6pt, arc=1.5mm, left=2mm, right=2mm, top=1mm, bottom=1mm,
+  title={\small\bfseries #1}}
+\newtcolorbox{okbox}[1][]{breakable, colback=okbg, colframe=green!45!black,
+  boxrule=0.6pt, arc=1.5mm, left=2mm, right=2mm, top=1mm, bottom=1mm,
+  title={\small\bfseries #1}}
+
+\newcommand{\code}[1]{\texttt{#1}}
+% Breakable tt path (url-style) for long file/asset tokens in prose.
+\newcommand{\fcode}[1]{\path{#1}}
+\newcommand{\micro}{\textmu}
+\newcommand{\ohm}{\ensuremath{\Omega}}
+
+\setlength{\parskip}{2pt plus 1pt}
+\setlist{nosep, leftmargin=1.4em}
+\sloppy
+
+\title{\Huge\bfseries\color{accent} Operation: HearMeOut\\[2mm]
+  \Large Wearable Sign-to-Speech System --- Technical Documentation}
+\author{Engineering team (teammate contributions integrated \& reviewed)}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+
+\begin{center}
+\begin{minipage}{0.82\textwidth}
+\begin{note}[Document scope]
+This document is generated from the tracked sources of truth in
+\code{docs/} and the repository code (\code{live\_pipeline.py},
+\code{run\_ipwebcam\_trt.py}, \code{model\_a/}, \code{model\_b/}).
+Every technical claim was cross-checked against the code; where teammate
+notes and the code disagree the code wins, and the difference is listed
+in \S\ref{sec:conflicts}. Raw teammate chat logs are excluded by
+policy.
+\end{note}
+\end{minipage}
+\end{center}
+
+\vspace{4mm}
+\tableofcontents
+\clearpage
+
+% =====================================================================
+\section{Executive Overview}
+\label{sec:exec}
+
+\subsection{System summary}
+
+\code{Operation: HearMeOut} is a wearable assistive-communications
+system built around a \textbf{NVIDIA Jetson Orin Nano 8\,GB}. A
+single 30\,Hz real-time loop fuses three sensor streams and drives a
+small on-device language model to speech:
+
+\begin{enumerate}
+  \item \textbf{Vision} --- a sternum-mounted Samsung Galaxy S21 (IP
+    Webcam) or USB camera captures both hands; a 21-keypoint hand-pose
+    detector (TensorRT FP16) produces wrist-centered, scale-normalized
+    landmarks (84 pose features).
+  \item \textbf{Wrist telemetry} --- two wrist microcontrollers (XIAO
+    ESP32-S3 + LSM6DS3 left; Nano ESP32 + BNO055 right) stream IMU
+    (6-DOF per wrist) and sEMG RMS envelopes over Wi-Fi UDP to ports
+    5001/5002.
+  \item \textbf{Model A --- Sign Spotter} (\code{SignSpotterBiGRU},
+    $\approx$376\,K params, budget 500\,K) maps fused (30,104) feature
+    windows to 67 gloss classes with a four-stage debouncer.
+  \item \textbf{Model B --- Translator SLM} (Qwen3-1.7B, Q4\_K\_M GGUF,
+    served by \code{llama-server} on port 8080) converts the buffered
+    gloss sequence plus a rolling 3-turn conversation context into
+    $\le$25-word plain-English speech requests.
+  \item \textbf{Speech I/O} --- Piper TTS synthesizes the reply;
+    whisper.cpp + silero-VAD transcribe the conversation partner. In
+    the phone flow audio is carried bidirectionally over IP Webcam
+    (\code{/audio.wav} in, \code{/audio/upload} out).
+\end{enumerate}
+
+\subsection{End-to-end block diagram / dataflow}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+    node distance=4mm and 6mm,
+    box/.style={rectangle, draw=accent, fill=accentbg, rounded corners=1mm,
+      align=center, inner sep=2mm, font=\small, text width=3.3cm},
+    sens/.style={rectangle, draw=black!55, fill=black!6, rounded corners=1mm,
+      align=center, inner sep=2mm, font=\small, text width=2.2cm},
+    flow/.style={-{Stealth}, thick},
+    lbl/.style={font=\scriptsize\itshape},
+  ]
+  % sensors
+  \node[sens] (cam) {Phone / USB camera\\IP Webcam :8081};
+  \node[sens, below=5mm of cam] (leftw) {XIAO ESP32-S3 + LSM6DS3\\wrist L: IMU + sEMG};
+  \node[sens, below=2mm of leftw] (rightw) {Nano ESP32 + BNO055\\wrist R: IMU};
+  \node[sens, right=16mm of leftw] (bio) {TLC274CN bio-amp\\(per forearm)};
+
+  % jetson
+  \node[box, right=10mm of cam] (pose) {21-kp hand pose\\TensorRT FP16 engine};
+  \node[box, right=10mm of bio, yshift=6mm] (udp) {UDP receiver\\5001 L / 5002 R\\ring buffers 2 s};
+  \node[box, below=5mm of udp] (f104) {assemble\_104\_frame\\(104,) float32 @ 30 Hz};
+  \node[box, below=5mm of f104] (spot) {Model A SignSpotterBiGRU\\(30,104) 67 cls\\4-stage debounce};
+  \node[box, below=5mm of spot] (acc) {Utterance\\Accumulator\\SPELL coalescing\\21-IDLE commit};
+  \node[box, below=5mm of acc] (orch) {SpeechOrchestrator};
+  \node[box, below=5mm of orch] (llm) {Model B Qwen3-1.7B Q4\_K\_M\\llama-server :8080\\-c 1024};
+  \node[box, below=5mm of llm] (tts) {Piper TTS 22.05 kHz};
+  \node[sens, left=14mm of orch] (asr) {VAD + whisper.cpp\\3-turn ASR context};
+
+  % edges sensors->jetson
+  \draw[flow] (cam) -- node[lbl, above]{MJPEG/H.264} (pose);
+  \draw[flow] (leftw.east) -- node[lbl, above]{UDP 5001, 50--100 Hz} (bio.west);
+  \draw[flow] (bio.east) -- node[lbl, above]{sEMG [96:104]} ++(4mm,0) |- (udp);
+  \draw[flow] (rightw.east) -- node[lbl, below]{UDP 5002} ++(4mm,0) |- (udp);
+  \draw[flow] (pose.south) -- node[lbl, right]{pose [0:84]} (f104.east);
+  \draw[flow] (udp.south) -- node[lbl, left]{telemetry [84:104]} (f104.west);
+  % chain
+  \draw[flow] (f104) -- (spot);
+  \draw[flow] (spot) -- (acc);
+  \draw[flow] (acc) -- (orch);
+  \draw[flow] (orch) -- (llm);
+  \draw[flow] (llm) -- (tts);
+  \draw[flow] (asr.east) -- node[lbl, above]{context} (orch.west);
+  % audio out
+  \draw[flow] (tts.south) -- ++(0,-5mm) node[below, lbl]{44.1 kHz PCM} -| node[lbl, pos=0.25, right]{POST /audio/upload} (cam.south);
+  \draw[->, dashed, thick] (cam.north) -- ++(0,3mm) node[above, lbl]{mic /audio.wav (in)};
+
+  % annotation frame
+  \node[draw=black!40, dashed, fit=(pose)(udp)(f104)(spot)(acc)(orch)(llm)(tts)(asr),
+        inner sep=3mm] (j) {};
+  \node[font=\small\bfseries\color{accent}, anchor=south east] at (j.north east)
+    {Jetson Orin Nano 8\,GB --- 25 W headless};
+\end{tikzpicture}
+\caption{End-to-end system dataflow. The 30\,Hz vision+sensor chain feeds
+Model A; Model B runs at utterance level ($\approx$300--500 ms).}
+\label{fig:dataflow}
+\end{figure}
+
+\subsection{Per-frame sequence}
+
+\begin{enumerate}
+  \item \code{VisionProducer.produce\_once()} --- latest frame to hand
+    detections to \code{build\_pose84()}.
+  \item \code{UdpReceiver.get\_latest\_vector(target\_ts)} ---
+    nearest-timestamped wrist vector within 100\,ms; zero-fill otherwise.
+  \item \code{assemble\_104\_frame(pose84, sensor\_vec20)} --- finite
+    (104,) float32.
+  \item \code{LiveSpotter.process\_frame()} --- window inference +
+    4-stage debounce.
+  \item \code{UtteranceAccumulator.step()} --- buffer, SPELL-coalesce,
+    commit after 0.70\,s of IDLE (21 frames @ 30\,Hz) or 8 gestures.
+  \item \code{SpeechOrchestrator} $\rightarrow$ \code{LlamaServerClient}
+    $\rightarrow$ Piper $\rightarrow$ audio out.
+\end{enumerate}
+
+\subsection{Feature layout --- the 104-vector contract}
+
+\begin{table}[htbp]\centering
+\begin{tabular}{@{}llcl@{}}
+\toprule
+Slice & Width & Contents & Source \\
+\midrule
+\code{[0:42]}  & 42 & Left hand: 21 kpts $\times$ (x,y), wrist-centered, scale-norm & vision \\
+\code{[42:84]} & 42 & Right hand: same normalization & vision \\
+\code{[84:90]} & 6  & Left wrist IMU: $a_x,a_y,a_z,g_x,g_y,g_z$ & UDP L (5001) \\
+\code{[90:96]} & 6  & Right wrist IMU: $a_x,a_y,a_z,g_x,g_y,g_z$ & UDP R (5002) \\
+\code{[96:104]}& 8  & Forearm sEMG RMS envelopes (zero-filled when absent) & bio-amp \\
+\bottomrule
+\end{tabular}
+\caption{Per-frame feature vector; \code{FRAME\_FEATURES} = 84 + 12 + 8 = 104,
+\code{WINDOW\_SIZE} = 30 (\code{model\_a/features.py}).}
+\end{table}
+
+\begin{note}[Webcam-only fallback]
+With no wrist boards attached (or telemetry older than
+\code{max\_age\_s} = 0.1\,s), the \code{[84:104]} block is zero-filled
+and the loop keeps running at 30\,Hz.
+\end{note}
+
+% =====================================================================
+\section{Hardware \& Bio-Amplifier Subsystem}
+\label{sec:bioamp}
+
+\subsection{Analog front-end topology}
+
+One amplifier board per forearm converts the myoelectric signal into
+the sEMG RMS envelope that lands in feature slice \code{[96:104]}. The
+signal chain:
+
+\begin{center}
+\begin{minipage}{0.9\textwidth}
+\centering\small
+\code{Ag/AgCl pads (IN+, IN-, REF)} $\rightarrow$ TLC274CN two-stage differential amp
+$\rightarrow$ 3.3\,V divider $\rightarrow$ ESP32-S3 ADC1 $\rightarrow$
+50--100\,Hz UDP to Jetson.
+\end{minipage}
+\end{center}
+
+Design targets: muscle signal $\approx$ 0.05--5\,mV; total gain
+$\approx$ 462$\times$ (21$\times$ differential $\times$ 22$\times$
+stage-2); band-limited $\approx$ 16\,Hz--482\,Hz; battery-only power
+while electrodes touch skin.
+
+\subsection{Filtering and gain stages}
+
+\textbf{Stage 1 --- 3-op-amp instrumentation amplifier ($\approx$21$\times$
+differential):}
+buffers on op-amps 1 and 2 (feedback R11 = R12 = 10\,k\ohm), bridge
+gain set by R7 = 1\,k\ohm ($1 + 2\times10$\,k/1$\,$k $\approx$ 21);
+subtractor on op-amp 3 with R4 = R5 = R6 = R8 = 10\,k\ohm; input bias
+R13 = R14 = 1\,M\ohm to VREF.
+
+\textbf{Stage 2 --- AC-coupled, band-limited gain ($\approx$22$\times$,
+$\approx$16\,Hz--482\,Hz):}
+C4 (10\,\micro F electrolytic, not MLCC to avoid microphonics) couples
+stage-1 output into R9 = 1\,k\ohm; op-amp 4 is inverting with R10 =
+22\,k\ohm feedback; C5 = 15\,nF parallel sets the anti-aliasing pole at
+$\approx$482\,Hz; high-pass corner C4$\cdot$R9 $\approx$ 16\,Hz.
+
+\textbf{Output divider (ADC safety):} R15 = 10\,k\ohm (series) + R16 =
+18\,k\ohm (to GND) scale the 0--3.8\,V stage output to 0--2.44\,V
+($\times$0.643). Net gain at the ADC $\approx$ 297$\times$; quiescent
+bias $\approx$ 1.27--1.31\,V; source impedance $\approx$ 6.4\,k\ohm.
+
+\subsection{Power, virtual ground, protection \& safety}
+
+\begin{table}[htbp]\centering
+\small
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+Subsystem & Components & Behavior \\
+\midrule
+Filtered +5 V rail & R17 47\ohm + C2 10\,\micro F + C1 100\,nF &
+  $\approx$335--340 Hz RC low-pass; isolates op-amps/VREF from Wi-Fi TX \\
+VREF $\approx$1.97--2.04 V & R1 10\,k\ohm to +5V; R2 10\,k\ohm $\parallel$
+  R3 22\,k\ohm = 6.875\,k\ohm to GND; C3 220\,\micro F + C3b 100\,nF &
+  impedance $\approx$14.5\ohm @ 50 Hz; preserves CMRR, sinks body current \\
+Input protection & R18, R19, R20 10\,k\ohm series on IN+/IN-/REF &
+  ESD/current limit during pad snapping \\
+Decoupling & C1 100\,nF + C2 10\,\micro F at U1 & local rail bypass \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{warnbox}[Electrical safety --- mandatory]
+When electrodes touch skin, power the board and the ESP32 from battery
+only (LiPo / 3$\times$AA / unplugged power bank) and stream to the
+Jetson over Wi-Fi UDP. Never wall-power a device connected to the body.
+\end{warnbox}
+
+\subsection{Pinouts --- TLC274CN and board headers}
+
+TLC274CN quad CMOS op-amp, single +5 V, DIP-14:
+
+\begin{table}[htbp]\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Pin & Function & Pin & Function \\
+\midrule
+1  & 1OUT & 14 & 4OUT \\
+2  & 1IN- & 13 & 4IN- \\
+3  & 1IN+ & 12 & 4IN+ \\
+4  & VCC+ & 11 & GND \\
+5  & 2IN+ & 10 & 3IN+ \\
+6  & 2IN- & 9  & 3IN- \\
+7  & 2OUT & 8  & 3OUT \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Board headers (24$\times$18 perfboard, 61 $\times$ 45.7\,mm):
+
+\begin{table}[htbp]\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Header & Pin & Net & Connects to \\
+\midrule
+J1 (electrodes, left) & 1 & IN+ & sensing pad 1 \\
+                      & 2 & IN- & sensing pad 2 (10--20 mm, same muscle) \\
+                      & 3 & REF & bone reference (elbow / outer wrist) \\
+J2 (ESP32-S3, right)  & 1 & GND & ESP32 GND \\
+                      & 2 & OUT & ADC1 GPIO 1--10 via R15/R16 \\
+                      & 3 & +5V\_IN & ESP32-S3 VBUS / 5 V \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+ESP32-S3 firmware requirements: sample ADC1 (GPIO 1--10) at $\ge$1 kHz
+(never ADC2 --- it shares hardware with Wi-Fi); \code{ADC\_ATTEN\_DB\_12}
++ factory eFuse calibration; subtract baseline ($\approx$1310 mV),
+50\,Hz digital notch, 50--100 ms rolling RMS envelope; normalize to
+[0,1]; stream at 50--100 Hz to 10.42.0.1:5001/5002.
+
+\subsection{Bill of materials}
+
+From \code{hardware/bio\_amplifier/semg-bioamp-bom-shopping-list.pdf}
+(12 kinds, 29 parts):
+
+\begin{longtable}{@{}lllp{4.6cm}@{}}
+\toprule
+Qty & Part & Value & Refdes \\
+\midrule
+\endhead
+1$\times$ & Resistor & 47\ohm & R17 \\
+2$\times$ & Resistor & 1\,k\ohm & R7, R9 \\
+12$\times$ & Resistor & 10\,k\ohm & R1, R2, R4, R5, R6, R8, R11, R12, R15, R18, R19, R20 \\
+1$\times$ & Resistor & 18\,k\ohm & R16 \\
+2$\times$ & Resistor & 22\,k\ohm & R3, R10 \\
+2$\times$ & Resistor & 1\,M\ohm & R13, R14 \\
+1$\times$ & Ceramic cap & 15\,nF & C5 \\
+2$\times$ & Ceramic cap & 100\,nF & C1, C3b \\
+2$\times$ & Electrolytic (5 mm) & 10\,\micro F & C2, C4 \\
+1$\times$ & Electrolytic (5 mm) & 220\,\micro F & C3 \\
+1$\times$ & IC & TLC274CN (DIP-14) & U1 \\
+2$\times$ & Header pins (3$\times$1) & --- & J1, J2 \\
+\bottomrule
+\end{longtable}
+
+\begin{note}[Component guidance]
+Use 1\% metal-film resistors in the stage-1 bridge (R4, R5, R6, R8, R11,
+R12); 5\% carbon tolerance can drop subtractor CMRR to $\sim$20\,dB.
+C3 must be the 220\,\micro F electrolytic (+ to VREF, --- to GND); C4 is
+the 10\,\micro F electrolytic, not ceramic (MLCC is piezoelectric and
+injects motion artifacts at high gain).
+\end{note}
+
+\subsection{Electrode and IMU interfaces}
+
+\begin{table}[htbp]\centering
+\small
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+Interface & Spec & Notes \\
+\midrule
+Electrodes & Ag/AgCl or conductive-gel pads; 2 sensing + 1 REF, 10--20 mm spacing & 45$\times$45 mm TENS pads blur adjacent muscles; cannot multi-pack \\
+Bio-amp $\rightarrow$ ESP32-S3 & 0--2.44 V on ADC1 (GPIO 1--10), $\ge$1 kHz & divider R15/R16 \\
+ESP32-S3 $\rightarrow$ Jetson & Wi-Fi UDP 50--100 Hz to 10.42.0.1:5001/5002 & \code{IMU1} packets \\
+LSM6DS3 (left wrist) & I\textsuperscript{2}C 0x6A; XIAO SDA=D4/GPIO5, SCL=D5/GPIO6 & IMU slice [84:90] \\
+BNO055 (right wrist) & I\textsuperscript{2}C 0x28 (or UART); Nano ESP32 & IMU slice [90:96] \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Channel count today: 1 sEMG channel per arm (2 boards), filling 2 of 8
+\code{[96:104]} slots. Scaling to 4--8 channels/arm requires 10--20 mm
+snap contacts or an elastic cuff.
+
+% =====================================================================
+\section{Mechanical CAD \& Wearable Ergonomics}
+\label{sec:cad}
+
+\subsection{CAD inventory}
+
+All source models and pre-sliced prints live in
+\code{hardware/cad/} (copies of the originals kept in the git-ignored
+\code{\_teammate\_docs/}):
+
+\begin{table}[htbp]\centering
+\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+File & Part \\
+\midrule
+\code{jetson-module.step} & Jetson Orin Nano carrier SBC mount \\
+\code{jetson-module-print-0.4n-0.1mm-PLA-COREONE.bgcode} & Print job (0.4 nozzle / 0.1 mm, PLA, COREONE) \\
+\code{phone-case-s21.step} & Samsung Galaxy S21 cradle \\
+\code{battery-holder.step} & AA / LiPo holder insert \\
+\code{powerbank-module.step} & Sandberg PD65W 20\,000 mAh powerbank mount \\
+\code{bno055-imu-module.step} & Right-wrist IMU (Nano ESP32 + BNO055) \\
+\code{lsm6ds3-imu-module.step} & Left-wrist IMU (XIAO ESP32-S3 + LSM6DS3) \\
+\code{lsm6ds3-module-print-0.4n-0.1mm-PLA-COREONE.bgcode} & Print job \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Approximately 60\,h test print time is documented for the COREONE
+prints (0.1 mm layer; fast settings reduce to $\approx$65--70\% less).
+
+\subsection{Chest rig --- Jetson base + S21 cradle}
+
+Onshape FeatureScript assembly (v6 ``Fast-Print'' recommended):
+\begin{itemize}
+  \item \textbf{Geometry:} S21 pocket 153 $\times$ 73 $\times$ 10\,mm;
+    Jetson tray 102 $\times$ 81\,mm inner; 4 standoffs on the
+    86 $\times$ 58\,mm carrier hole grid, height 5--15 mm (default
+    $\approx$8, SSD clearance); mounting holes 2.2 mm (M2.5) or
+    3.8 mm (heat-set insert).
+  \item \textbf{v6 changes:} open ladder frame instead of solid
+    backplate (NVMe airflow); wall 2.4 mm; cap bezel 2.0 mm; snap arms
+    1.8 mm; skeletonized phone floor (5 mm lip); minimal cap with four
+    10 mm corner tabs; $\sim$65--70\% less filament/print time; 100\%
+    support-free.
+  \item \textbf{Snap-fit cap:} four cantilever arms with 45\textdegree
+    stepped support-free barbs; 50 mm camera bay (clears S21 camera
+    bump); USB-C cutout; prints flat upside-down next to the rig.
+  \item \textbf{Harness:} four strap ears (2 on cradle, 2 on rails),
+    4 mm slots for a 28 mm strap.
+\end{itemize}
+
+Slicer settings from the design chat: 0.28 mm layer height (0.4 mm
+nozzle) or 0.32--0.40 mm (0.6 mm); Arachne, 3 walls at 0.42--0.45 mm
+line width; infill 15\% Lightning/Grid (only in standoffs/junctions).
+
+\subsection{Phone cradle \& field of view}
+
+\code{phone-case-s21.step} holds the S21 (with slim case) camera-out at
+sternum height. In the assembly the phone mounts below the Jetson
+separated by an 18 mm gap; this camera geometry is what the hand-pose
+pipeline expects --- both hands reliably in the 320$\times$320 frame
+with wrist index 0 available for normalization.
+
+\subsection{Power and battery mounts}
+
+\code{battery-holder.step} --- small AA/LiPo insert for peripheral rigs
+(IMU/ESP32 boards). \fcode{powerbank-module.step} --- chest-worn mount
+for the Sandberg Travel Powerbank 20\,000 PD65W (420-95), keeping its
+USB-C PD output reachable for the Jetson's 15\,V/3\,A (45\,W) barrel
+adapter. See \S\ref{sec:setup} for power caveats.
+
+\subsection{Wrist IMU mounts \& ergonomics}
+
+\code{lsm6ds3-imu-module.step} (left: XIAO ESP32-S3 + LSM6DS3) and
+\code{bno055-imu-module.step} (right: Nano ESP32 + BNO055) are small
+wrist cuffs carrying the sensor + companion MCU. Wear notes: all heavy
+items (Jetson + powerbank) sit at the sternum keeping wrists free;
+leave 3--5 cm strain-relief loops at cuff exits; strap cuffs with
+kinesiology tape; the v6 ladder frame leaves the NVMe SSD exposed ---
+do not cover it. The populated bio-amplifier perfboard 3D model ships
+separately as \code{hardware/bio\_amplifier/semg-bioamp-perfboard-3d.glb}.
+
+% =====================================================================
+\section{Edge AI Pipeline}
+\label{sec:pipeline}
+
+\subsection{Vision: TensorRT hand-pose spotting}
+
+\code{run\_ipwebcam\_trt.py} requires a 21-keypoint hand-pose FP16
+TensorRT engine at \fcode{deploy/assets/hand_pose21_fp16.engine}
+(default \code{--engine}). Export: YOLO11n-pose-hands
+(\fcode{chrismuntean/YOLO11n-pose-hands}, kpt\_shape (21,3), MediaPipe
+landmark order, wrist at index 0) $\rightarrow$ ONNX (imgsz 320,
+simplify) $\rightarrow$ \code{trtexec --fp16}. Measured on device
+(100-run averages): input (1,3,320,320) $\rightarrow$ output
+(1,68,2100); \textbf{GPU 2.35 ms / host 2.45 ms}.
+
+The runtime is pure \code{ctypes}/\code{libcudart} + TensorRT --- no
+\code{torch.cuda} (torch is CPU-only on the device). NMS keeps $\le$2
+hands and orders landmarks with the wrist at index 0 for
+\fcode{normalize_hand_keypoints}.
+
+\begin{warnbox}[Model choice --- applied ruling]
+The first deployed COCO 17-keypoint engine saturated IDLE at
+$\approx$0.9996 and spammed \code{W}; the 21-kp hand engine fixes it.
+\fcode{scripts/fetch\_pretrained.py} still ships the 17-kp
+\code{yolo11n-pose.pt} --- that serves the \emph{desktop}
+\code{live\_pipeline.py}
+demo path only and is \textbf{not} the hand/sign model. The 21-kp
+ordering contract (wrist at index 0, MediaPipe order, kpt\_shape
+(21,3)) is verified in code; confirm the deployed engine's provenance
+(chrismuntean \code{best.pt} export vs.\ a custom/MediaPipe-labeled
+export) --- see \S\ref{sec:conflicts}.
+\end{warnbox}
+
+\subsection{UDP sensor fusion}
+
+\begin{table}[htbp]\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Port (wire) & Repo port & Stream \\
+\midrule
+5001 & 15001 (relayed) & left wrist IMU/sEMG (\code{IMU1}) \\
+5002 & 15002 (relayed) & right wrist IMU/sEMG \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\small\itshape 5005/5006 are legacy early-draft ports (first
+board firmwares); the active contract is 5001/5002.\normalsize
+
+\code{run\_ipwebcam\_trt.py} relays 5001$\rightarrow$15001 and
+5002$\rightarrow$15002; \fcode{UdpReceiver(15001, 15002, max_age_s=0.1)}.
+Accepted formats: CSV
+\fcode{timestamp_ms,ax,ay,az,gx,gy,gz[,emg0..emg7]} and packed binary
+\fcode{magic|flags|reserved|ts_f32|imu 6xf32|[emg 8xf32]}
+with \code{PACKET\_MAGIC = b"IMU1"}. Ring buffers retain 2 s; time is
+aligned to \code{time.monotonic()}.
+
+\subsection{Model A --- Sign Spotter}
+
+\begin{table}[htbp]\centering
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Item & Value \\
+\midrule
+Architecture & 2-layer BiGRU + GELU/Linear head (\code{model\_a/model.py}) \\
+Parameters & $\approx$375--376 K (budget \code{PARAM\_BUDGET} = 500\,000) \\
+Input / output & (B, 30, 104) float32 $\rightarrow$ (B, 67) logits \\
+Vocabulary & IDLE=0, 40 signs (1--40), A--Z (41--66) --- \code{labels.json} \\
+Debounce & conf 0.75, min\_streak 4, cooldown 15, letter 7, rearm 0.45 \\
+Inference & stride 1, window (30,104); ONNX + TRT FP16 engines \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On-device baseline: \code{verify\_stage8} $\approx$873 FPS;
+\code{benchmark\_jetson} $\approx$1.15--1.72 ms/frame (CPU
+onnxruntime) --- within the 33 ms budget.
+
+\subsection{Utterance buffering}
+
+\code{UtteranceAccumulator} buffers spotted glosses, coalesces
+\code{SPELL:} sequences, and commits on 0.70\,s of IDLE
+(\code{DEFAULT\_IDLE\_COMMIT\_SECONDS}, 21 frames @ 30 Hz) or at the
+\code{MAX\_UTTERANCE\_LEN} = 8 gesture cap.
+
+\subsection{Model B --- Translator SLM \& orchestration}
+
+\begin{table}[htbp]\centering
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Item & Value \\
+\midrule
+Base model & Qwen/Qwen3-1.7B, QLoRA-tuned, Q4\_K\_M GGUF ($\approx$1.1 GB) \\
+Serving & \code{llama-server -c 1024 -ngl 99} + version-aware load
+flag (\code{--load-mode none} modern / \code{--no-mmap} legacy,
+auto-probed by the orchestrator) on :8080 \\
+Output contract & $\le$25 words, plain prose, no think tags / JSON / markdown \\
+Context & rolling 3 turns (\code{MAX\_CONTEXT\_TURNS}), $\le$240 chars/turn \\
+Decode & $\approx$40.7--42.2 tok/s Q4\_K\_M 1.7B; prompt eval $\approx$277 tok/s \\
+Fallback & \code{fallback\_on\_invalid} canned gloss phrases \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Whisper ASR + Piper TTS + IP Webcam audio loop}
+
+\textbf{ASR:} \code{asr\_context.py} --- silero-VAD or RMS-energy
+fallback, 512-sample chunks @ 16 kHz, pre-roll 250 ms, hangover
+300 ms, min speech 250 ms, max segment 30 s; transcription via
+\code{whisper-cli} (model \code{ggml-tiny.en.bin}, standardized) or HTTP
+\code{/inference}; rolling 3-turn context.
+
+\textbf{TTS:} \code{tts\_output.py} --- Piper CPU at
+\code{PIPER\_SAMPLE\_RATE} = 22\,050 Hz; deterministic mock tone for
+CI.
+
+\textbf{Phone audio loop} (\code{run\_ipwebcam\_trt.py}, IP Webcam on
+the S21, reached via ADB forward 8081$\rightarrow$8080 or SSH tunnel):
+\code{/audio.wav} in (44.1 kHz mono s16le $\rightarrow$ 16 kHz) for
+ASR; synthesis out resampled to 44.1 kHz PCM and \code{POST
+/audio/upload} (fallback \code{/audioin.wav}) to play on the phone
+speaker. Echo gating pauses the mic while TTS plays.
+
+% =====================================================================
+\section{Setup, Calibration \& Troubleshooting}
+\label{sec:setup}
+
+\subsection{Host (PC) --- fresh clone}
+
+\begin{enumerate}
+  \item \code{python3 -m venv .venv} (Python 3.13+); install runtime
+    deps (numpy, torch, torchaudio, onnxruntime, pydantic, ultralytics;
+    optional piper, whisper.cpp CLI, llama-cpp-python).
+  \item \code{scripts/fetch\_pretrained.py --all} --- fetch/verify
+    YOLO pose, whisper.cpp, Piper ONNX, and the GGUF `.sha256`.
+  \item \code{scripts/run\_all\_tests.py} --- 13 suites; baseline 13/13
+    PASS.
+\end{enumerate}
+
+\subsection{Jetson Orin Nano --- first-time tuning}
+
+\begin{enumerate}
+  \item Flash JetPack 6.2 / L4T R36.4.3.
+  \item \code{sudo nvpmodel -m 1} (25 W), \code{sudo jetson\_clocks},
+    \code{sudo systemctl set-default multi-user.target}.
+  \item Add 8 GiB NVMe swapfile (\code{fallocate -l 8G});
+    default zram is only $\approx$3.7 GiB.
+  \item Build llama.cpp / whisper.cpp with
+    \code{-DGGML\_CUDA=ON -DCMAKE\_CUDA\_ARCHITECTURES=87}.
+  \item Create the 2.4 GHz AP: NetworkManager shared mode
+    (\code{802-11-wireless.band bg}), SSID \code{JetsonNet}, static
+    10.42.0.1/24.
+  \item Export \code{hand\_pose21\_fp16.engine} (see
+    \S\ref{sec:pipeline}); verify $\approx$2.35 ms GPU latency.
+  \item Serve the GGUF: \code{llama-server -m ... -c 1024 -ngl 99
+    --port 8080} (\code{--load-mode none} on modern llama.cpp,
+    \code{--no-mmap} on legacy builds; the orchestrator probes once,
+    see \S\ref{sec:conflicts}, item 4).
+\end{enumerate}
+
+\subsection{Calibration}
+
+\begin{itemize}
+  \item \textbf{Camera/pose:} run \code{run\_ipwebcam\_trt.py} with the
+    phone stream; confirm both hands centered and wrist at index 0.
+  \item \textbf{sEMG channel:} rest baseline $\approx$1310 mV at ADC;
+    tight-fist MVC $\rightarrow$ 1.0 after normalizing the rolling RMS
+    envelope. Re-run after electrode relocation.
+  \item \textbf{Spotter thresholds:} tune \code{--spotter-conf},
+    \code{--min-streak}, \code{--cooldown-frames} (live CLI loosens the
+    pipeline defaults: 0.40 / 2 / 10).
+  \item \textbf{LLM:} verify no think tags and $\le$25 words with
+    \code{run\_model\_b.py --mode live --verify-sha256}.
+\end{itemize}
+
+\subsection{Troubleshooting}
+
+\begin{longtable}{@{}p{0.40\textwidth}p{0.56\textwidth}@{}}
+\toprule
+Symptom & Cause / fix \\
+\midrule
+\endhead
+IDLE $\approx$0.9996, \code{W} spam &
+17-kp COCO engine in use; swap to \code{hand\_pose21\_fp16.engine}. \\
+Port 8080 busy on Jetson &
+ADB cannot bind; forward \code{8081:8081$\rightarrow$8080} or free the port. \\
+v4l2loopback \code{FATAL: Module not found} &
+Install \code{v4l2loopback-dkms v4l2loopback-utils} (module absent from stock kernel). \\
+\code{--no-mmap} rejected by llama-server &
+Old llama.cpp build; use \code{--load-mode none}. The orchestrator
+auto-probes and picks the right flag (\S\ref{sec:conflicts}, item 4). \\
+No wrist telemetry &
+Subnet must be 10.42.0.x; ports 5001/5002; stale $>$100 ms is zero-filled by design. \\
+LLM OOM during export/serve &
+Add 8 GiB swapfile; keep \code{-c 1024}. \\
+Phone stream stutter &
+2.4 GHz band enforced (\code{band bg}); $\approx$1--5 Mbps @ 720p typical. \\
+TTS not audible on phone &
+Try \code{/audioin.wav} fallback; confirm \code{POST /audio/upload} 200 and echo gating. \\
+LLM healthy but verbose output &
+Qwen emitted reasoning tokens; enforce output contract / disable thinking in prompt. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Power notes (wearable use)}
+
+Sandberg Travel Powerbank 20\,000 / PD65W: USB-C $\rightarrow$ barrel
+adapter; outputs 12 V/3 A (36 W), 15 V/3 A (45 W). $\approx$77 Wh
+$\times$ $\sim$85\% efficiency $\approx$65 Wh usable, $\approx$1.5--2 h
+continuous at 25 W. \textbf{No pass-through charging}; avoid USB-A loads
+while powering the Jetson (65 W load rebalance dip).
+
+% =====================================================================
+\section{Verification Report --- Teammate Notes vs.\ Code}
+\label{sec:conflicts}
+
+Policy: \textbf{the tracked code is the source of truth.} All conflicts
+below were resolved per the reviewer rulings; the remaining actions
+(engine provenance, tracked firmware source) are open. Details in
+\fcode{docs/README-verification-report.md} and
+\fcode{docs/hardware\_bio\_amp.md} \S7.
+
+\begin{longtable}{@{}lp{0.27\textwidth}p{0.40\textwidth}p{0.16\textwidth}@{}}
+\toprule
+\# & Teammate notes say & Ruling / repo truth & State \\
+\midrule
+\endhead
+1 &
+17-kp COCO \code{yolo11n-pose\_fp16.engine} &
+21-kp hand model is \textbf{correct} (\code{hand\_pose21\_fp16.engine});
+the 21-kp contract is verified in code (wrist at index 0); the 17-kp
+\code{yolo11n-pose.pt} remains the desktop demo fallback only. &
+\textbf{RESOLVED}\\
+2 &
+Boards initially on UDP 5005/5006 &
+Active contract is 5001 (L) / 5002 (R), relayed to 15001/15002;
+5005/5006 are legacy; firmware must move (or pass
+\code{--left-port}/\code{--right-port}). &
+\textbf{RESOLVED}\\
+3 &
+Hotspot subnet 192.168.4.1 &
+Live AP is \textbf{10.42.0.1/24} (NetworkManager shared mode);
+192.168.4.1 is stale. &
+\textbf{RESOLVED}\\
+4 &
+\code{llama-server --no-mmap} (orchestrator.py) &
+Both flags are valid per llama.cpp build; the orchestrator now probes
+\code{llama-server --help} once, emitting \code{--load-mode none}
+(modern, $\geq$~b10242) or \code{--no-mmap} (legacy); pin via
+\code{load\_mode}. &
+\textbf{RESOLVED}\\
+5 &
+ASR: built vs.\ absent &
+Whisper is present and working on the device; the filename is
+standardized to \code{ggml-tiny.en.bin} across fetch script, CLI and
+docs. &
+\textbf{RESOLVED}\\
+6 &
+Bio-amp VREF cap ``100 nF or 1 \micro F'' early netlist &
+Final sheet/BOM: \textbf{220 \micro F electrolytic + 100 nF C3b}. &
+\textbf{RESOLVED}\\
+\bottomrule
+\end{longtable}
+
+Additional resolved ambiguities (notes vs.\ notes): sEMG magnitude
+(0.05--2\,mV vs.\ 50\,\micro V--5\,mV --- both fit the 462$\times$
+headroom); electrode spacing (10--20 mm chosen); IC suffix
+(TLC274AC in one note vs.\ TLC274CN on BOM --- CN is the build target);
+channel count (4--8/arm wanted vs.\ 1/arm built); BNO055 link (UART
+allowed, I\textsuperscript{2}C 0x28 shipped).
+
+\vspace{2mm}
+\noindent\small\itshape
+Generated with \LaTeX{} from the tracked sources of truth. Regenerate
+with \code{python scripts/build\_docs\_pdf.py} (requires
+\code{pdflatex}).
+
+\end{document}

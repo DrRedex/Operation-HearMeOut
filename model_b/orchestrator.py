@@ -20,12 +20,20 @@ targets ``model_b/artifacts/model_b_qwen3_1.7b_q4_k_m.gguf`` with
 :class:`LlamaServerClient` speaks to ``/v1/chat/completions`` (with
 ``enable_thinking: false``) or ``/completion`` (with the thinking-disabled
 ``\\n\\n`` prefill) purely via the Python standard library.
+
+The memory-load flag is **version-aware**: modern llama.cpp (≥ b10242,
+PR #20834) replaced the legacy ``--no-mmap`` flag with ``--load-mode``.
+:func:`build_llama_server_command` emits the legacy ``--no-mmap`` by
+:class:`LlamaServerConfig`'s defaults, but deployment callers can pin
+``load_mode`` explicitly, or use :func:`auto_memory_flags` (which probes
+``llama-server --help`` once) so either llama.cpp build works unchanged.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -39,10 +47,10 @@ from model_b.asr_context import ASRContextBuffer
 from model_b.slm_schema import (
     IM_END,
     MAX_CONTEXT_TURNS,
-    SLMInputPayload,
-    SLMOutput,
     THINK_CLOSE,
     THINK_OPEN,
+    SLMInputPayload,
+    SLMOutput,
 )
 from model_b.tts_output import TTSOutput
 from model_b.utterance_buffer import UtteranceAccumulator
@@ -59,6 +67,12 @@ DEFAULT_FALLBACK_TEXT: str = "Sorry, I did not understand that."
 _THINK_BLOCK_RE = re.compile(
     re.escape(THINK_OPEN) + ".*?" + re.escape(THINK_CLOSE), re.DOTALL
 )
+
+#: Value for the modern ``llama-server --load-mode`` flag that matches the
+#: behavior of the legacy ``--no-mmap`` (no mmap, no unified-memory
+#: double-buffering). The flag itself superseded ``--no-mmap`` in
+#: llama.cpp ≥ b10242 (PR #20834); older builds only know ``--no-mmap``.
+LOAD_MODE_NONE: str = "none"
 
 
 def strip_think_blocks(text: str) -> str:
@@ -82,8 +96,14 @@ class LlamaServerConfig:
     ctx_size: int = 1024
     #: GPU layers; ``99`` = all layers on the Orin Nano's GPU.
     ngl: int = 99
-    #: Disable mmap so the 1.1 GB GGUF maps cleanly on the Orin Nano.
+    #: Disable mmap (legacy llama.cpp flag) so the 1.1 GB GGUF maps
+    #: cleanly on the Orin Nano. Ignored when ``load_mode`` is set.
     no_mmap: bool = True
+    #: Modern llama.cpp (≥ b10242 / PR #20834) memory-load mode; a value
+    #: such as ``"none"`` emits ``--load-mode <value>`` instead of the
+    #: legacy ``--no-mmap``. ``None`` keeps the deterministic legacy
+    #: behavior; deployment callers pin this or probe it version-aware.
+    load_mode: str | None = None
     #: Extra raw CLI flags (e.g. ``--jinja``, ``-t``).
     extra_args: tuple[str, ...] = ()
 
@@ -91,12 +111,26 @@ class LlamaServerConfig:
         return f"http://{self.host}:{self.port}"
 
 
-def build_llama_server_command(config: LlamaServerConfig | None = None) -> list[str]:
+def build_llama_server_command(
+    config: LlamaServerConfig | None = None,
+    *,
+    memory_flags: tuple[str, ...] | None = None,
+) -> list[str]:
     """Render the ``llama-server`` CLI for the local translator serving.
 
     Defaults to ``model_b/artifacts/model_b_qwen3_1.7b_q4_k_m.gguf`` with
-    ``-c 1024``, ``--host 127.0.0.1 --port 8080``, ``-ngl 99`` and
-    ``--no-mmap``.
+    ``-c 1024``, ``--host 127.0.0.1 --port 8080`` and ``-ngl 99``.
+
+    Memory-load flags, resolved in priority order:
+
+    1. ``memory_flags`` override (e.g. the result of
+       :func:`auto_memory_flags`) — appended verbatim;
+    2. an explicit ``config.load_mode`` pin (modern llama.cpp,
+       ``--load-mode <value>``);
+    3. the legacy ``config.no_mmap`` default ``--no-mmap``.
+
+    The function stays deterministic (no subprocess probing); use
+    :func:`auto_memory_flags` when you want version-aware probing.
     """
     cfg = config if config is not None else LlamaServerConfig()
     cmd = [
@@ -112,10 +146,72 @@ def build_llama_server_command(config: LlamaServerConfig | None = None) -> list[
         "-ngl",
         str(cfg.ngl),
     ]
-    if cfg.no_mmap:
+    if memory_flags is not None:
+        cmd.extend(memory_flags)
+    elif cfg.load_mode is not None:
+        cmd.extend(["--load-mode", cfg.load_mode])
+    elif cfg.no_mmap:
         cmd.append("--no-mmap")
     cmd.extend(cfg.extra_args)
     return cmd
+
+
+def llama_server_load_mode_supported(
+    binary: str = "llama-server", timeout: float = 8.0
+) -> bool | None:
+    """Probe ``<binary> --help`` for ``--load-mode`` support.
+
+    Returns ``True`` when the build advertises the modern ``--load-mode``
+    flag (llama.cpp \u2265 b10242 / PR #20834), ``False`` when only the
+    legacy ``--no-mmap`` flag is advertised, and ``None`` when the binary
+    cannot be inspected (not installed, or the probe timed out). Callers
+    treat ``None`` as ``False`` and degrade to the legacy flag.
+    """
+    try:
+        proc = subprocess.run(
+            [binary, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,  # parse --help text regardless of exit code
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if "--load-mode" in help_text:
+        return True
+    if "--no-mmap" in help_text:
+        return False
+    return None
+
+
+def auto_memory_flags(
+    config: LlamaServerConfig | None = None,
+    *,
+    binary: str = "llama-server",
+    timeout: float = 8.0,
+) -> tuple[str, ...]:
+    """Resolve the memory-load flags for ``config``, probing when unpinned.
+
+    - explicit ``config.load_mode`` pin → ``("--load-mode", <value>)``;
+    - ``<binary> --help`` advertises ``--load-mode`` →
+      ``("--load-mode", LOAD_MODE_NONE)``;
+    - legacy build, or unprobeable binary (deployment-time binary may be
+      absent) → ``("--no-mmap",)`` when ``config.no_mmap`` (the
+      documented deterministic default);
+    - otherwise ``()``.
+
+    The probe fallback is deliberately conservative: on machines without
+    ``llama-server`` installed it returns exactly what
+    :func:`build_llama_server_command` would emit anyway, so tests and
+    dry-runs are unaffected.
+    """
+    cfg = config if config is not None else LlamaServerConfig()
+    if cfg.load_mode is not None:
+        return ("--load-mode", cfg.load_mode)
+    if llama_server_load_mode_supported(binary, timeout=timeout) is True:
+        return ("--load-mode", LOAD_MODE_NONE)
+    return ("--no-mmap",) if cfg.no_mmap else ()
 
 
 class LlamaServerClient:
@@ -448,12 +544,15 @@ __all__ = [
     "DEFAULT_FALLBACK_TEXT",
     "GGUF_ARTIFACT",
     "GLOSS_PHRASES",
+    "LOAD_MODE_NONE",
     "LlamaServerClient",
     "LlamaServerConfig",
     "MockTranslatorClient",
     "SpeechOrchestrator",
     "SpeechResult",
+    "auto_memory_flags",
     "build_llama_server_command",
     "gloss_default_response",
+    "llama_server_load_mode_supported",
     "strip_think_blocks",
 ]
