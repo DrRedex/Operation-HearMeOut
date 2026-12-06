@@ -68,7 +68,12 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
+
+try:
+    from typing import Self  # Python 3.11+
+except ImportError:
+    from typing_extensions import Self
 
 import numpy as np
 
@@ -966,7 +971,7 @@ def _run_smoke() -> dict[str, Any]:
         check("fusion lands right IMU [90:96]",
               bool(np.allclose(joined[90:96], [10, 11, 12, 13, 14, 15])))
         check("fusion lands sEMG [96:104]",
-              joined[96] == 0.1 and joined[103] == 0.8)
+              bool(np.isclose(joined[96], 0.1, atol=1e-6) and np.isclose(joined[103], 0.8, atol=1e-6)))
     finally:
         rx.stop()
     check("receiver joins cleanly (no leaked sockets/threads)",
