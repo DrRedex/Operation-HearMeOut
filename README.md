@@ -1,3 +1,5 @@
+test
+
 # Operation: HearMeOut — Sign in. Understand. Speak out. All on the edge.
 
 A wearable **sign → speech** assistant that runs **100 % on-device** — no cloud, no API keys, no internet needed. Built for a physical hackathon's **Edge AI track**, it fuses **camera vision + physical wrist sensors + a tiny on-device language model** into one real-time loop: *you sign → it understands → it speaks for you (and listens back).*
