@@ -171,6 +171,127 @@ Add screenshots, GIFs, or a demo clip here so reviewers can skim the demo instan
 ![Wearable rig photo](docs/media/rig.jpg)      <!-- add a rig photo -->
 ![Pipeline screenshot](docs/media/pipeline.png) <!-- add a loop/screenshot -->
 ```
+# Firmware setup
+## 1. Jetson Network Host Setup (Offline)
+
+The Jetson hosts an isolated local network and assigns IP addresses to connected devices via DHCP without requiring an upstream internet connection.
+
+### Option A: Wi-Fi Access Point (Hotspot)
+
+1. *Identify your Jetson's wireless interface name* (e.g., wlan0):
+   bash
+   nmcli device
+   
+
+2. *Create and configure the local Wi-Fi Access Point:*
+   Replace <WIFI_IFACE>, <NETWORK_SSID>, and <NETWORK_PASSWORD> with your values. Using ipv4.method shared with a static address starts a local DHCP server so connected devices automatically receive IPs in the 192.168.50.x subnet:
+   bash
+   sudo nmcli connection add type wifi ifname <WIFI_IFACE> con-name jetson-ap autoconnect yes ssid "<NETWORK_SSID>"
+   sudo nmcli connection modify jetson-ap 802-11-wireless.mode ap 802-11-wireless.band bg
+   sudo nmcli connection modify jetson-ap wifi-sec.key-mgmt wpa-psk wifi-sec.psk "<NETWORK_PASSWORD>"
+   sudo nmcli connection modify jetson-ap ipv4.method shared ipv4.addresses 192.168.50.1/24
+   
+
+3. *Bring up the network:*
+   bash
+   sudo nmcli connection up jetson-ap
+   
+
+### Option B: Wired Ethernet Host
+
+If hosting the network over Ethernet (via a switch or direct cable) instead of Wi-Fi:
+bash
+sudo nmcli connection add type ethernet ifname <ETH_IFACE> con-name jetson-lan autoconnect yes
+sudo nmcli connection modify jetson-lan ipv4.method shared ipv4.addresses 192.168.50.1/24
+sudo nmcli connection up jetson-lan
+
+
+### Verify the Host Network
+
+1. On the Jetson, confirm the active connection and host IP (192.168.50.1):
+   bash
+   nmcli connection show --active
+   ip -4 addr show
+   
+2. Connect your laptop to <NETWORK_SSID> (or the Ethernet link) and verify reachability:
+   bash
+   ping -c 4 192.168.50.1
+   
+
+---
+
+## 2. Flashing Firmware to the Two Arduino Boards (Laptop)
+
+All firmware compilation and uploading is performed on your *laptop* using arduino-cli (or the Arduino IDE).
+
+### 2.1 Install Board Cores and Libraries
+
+On your laptop, update the arduino-cli index and install the core and libraries required by your boards (e.g., arduino:avr or esp32:esp32):
+bash
+arduino-cli core update-index
+arduino-cli core install <CORE_PACKAGE>
+arduino-cli lib install "<LIBRARY_NAME>"
+
+
+### 2.2 Identify Serial Ports
+
+Connect *Board 1* to your laptop via USB and check its assigned port (e.g., /dev/ttyACM0, /dev/ttyUSB0, /dev/cu.usbmodem*, or COM3):
+bash
+arduino-cli board list
+
+(Tip: Flash one board at a time if both boards use identical USB-to-serial chips so their ports are not mixed up.)
+
+### 2.3 Compile and Flash Board 1
+
+Replace <FQBN_1> with the board's Fully Qualified Board Name (e.g., arduino:avr:nano or esp32:esp32:XIAO_ESP32S3) and <PORT_1> with its detected port:
+bash
+arduino-cli compile --fqbn <FQBN_1> ./firmware/board_1
+arduino-cli upload -p <PORT_1> --fqbn <FQBN_1> ./firmware/board_1
+
+
+### 2.4 Compile and Flash Board 2
+
+Disconnect Board 1 (or connect Board 2 to a second port), run arduino-cli board list to confirm <PORT_2>, and flash the second sketch:
+bash
+arduino-cli compile --fqbn <FQBN_2> ./firmware/board_2
+arduino-cli upload -p <PORT_2> --fqbn <FQBN_2> ./firmware/board_2
+
+
+### 2.5 Verify Serial Output
+
+Monitor each board from the laptop to confirm it boots cleanly (adjust the baud rate to match your sketch):
+bash
+arduino-cli monitor -p <PORT_1> -c baudrate=115200
+
+Press Ctrl+C to exit the monitor, then repeat for <PORT_2>.
+
+---
+
+## 3. Connecting the Boards to the Jetson
+
+* *Wireless Boards (Wi-Fi / UDP / TCP):* Ensure both firmware sketches are configured with <NETWORK_SSID>, <NETWORK_PASSWORD>, and the Jetson host IP (192.168.50.1). Once powered on, check connected clients on the Jetson:
+  bash
+  ip neigh
+  
+* *Wired Serial Boards:* Disconnect the flashed boards from the laptop and plug them into the Jetson's USB ports. Verify they enumerate on the Jetson:
+  bash
+  ls -l /dev/ttyACM* /dev/ttyUSB*
+  
+
+---
+
+## Troubleshooting
+
+* *Boards cannot connect to the Jetson Wi-Fi AP:* Most microcontroller Wi-Fi radios only support 2.4 GHz. Confirm 802-11-wireless.band bg is set on jetson-ap and that Wi-Fi is unblocked on the Jetson (nmcli radio wifi on).
+* *Local traffic blocked on the Jetson:* If packets from the boards do not reach your Jetson listener service, allow traffic from the local subnet:
+  bash
+  sudo ufw allow from 192.168.50.0/24
+  
+* *Serial permission denied on the laptop (Linux):* Add your laptop user to the dialout group and log out/in:
+  bash
+  sudo usermod -aG dialout $USER
+  
+* *Wrong board flashed:* Unplug both boards, connect only one at a time while running arduino-cli board list, or check the board's serial number column to distinguish between them.
 
 ## Learn More & Repo Map
 
